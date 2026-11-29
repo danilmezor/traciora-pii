@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from ._latency import time_detector
 from .pii import _uuid_spans, _without_refs, PIIFinding, detect_pii
+from .pii_leak_guard import extract_strings
 from .pii_vault import (
     _SEPARATORS_RE,
     BARE_ID_PATTERN,
@@ -153,7 +154,8 @@ class PIIVirtualizer:
         """
         return self._anonymize_text(session_scope_key, text, _exempt_pattern(self._exempt_values))
 
-    def _anonymize_text(self, session_scope_key: str, text: str, exempt: re.Pattern | None) -> str:
+    def _anonymize_text(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
+                        predicted: dict[str, list] | None = None) -> str:
         if not text:
             return text
 
@@ -165,20 +167,8 @@ class PIIVirtualizer:
         text = self._replace_known_values(session_scope_key, text, exempt)
         # If clipping puts another ref beside a shorthand, its original word
         # boundary disappears. Give it its full spelling while it still has one.
-        read_known = partial(self._vault.known_values, session_scope_key)
-        for match, full in reversed(list(_protected_refs(text, read_known))):
-            if full is not None:
-                text = text[:match.start()] + full + text[match.end():]
-        ref_spans = [match.span() for match, _ in _protected_refs(text, read_known)]
-        exempt_spans = _exempt_spans(text, exempt)
-        findings = detect_pii(text, excluded_categories=self._excluded_categories, config=self._config)
-        # Mask both sides of an existing token if a detector found one larger
-        # value, such as a URL or email. Restoration reads the pieces in order.
-        pieces = (PIIFinding(finding.detector, start, end, finding.placeholder)
-                  for finding in findings
-                  if not _inside_exemption(finding.start, finding.end, exempt_spans)
-                  for start, end in _outside_tokens(finding.start, finding.end, ref_spans))
-        merged = _merge_findings(sorted(pieces, key=lambda finding: (finding.start, finding.end)))
+        text = self._expand_known_shorthand(session_scope_key, text)
+        merged = self._regex_findings(session_scope_key, text, exempt)
 
         # Build result from right to left to preserve offsets. One vault
         # transaction for the whole loop: one commit, nothing left on failure.
@@ -197,13 +187,41 @@ class PIIVirtualizer:
         # Second pass on the regex-tokenized text. A failure propagates: a
         # turn the configured detector did not cover is never returned.
         if self._second_pass is not None:
-            result = self._apply_second_pass(session_scope_key, result, exempt)
+            if predicted is not None and result in predicted:
+                opf_findings = predicted[result]
+            else:
+                with time_detector(f"second_pass_{type(self._second_pass).__name__}"):
+                    opf_findings = self._second_pass.detect(result) or []
+                if predicted is not None:
+                    predicted[result] = opf_findings
+            result = self._apply_second_pass(session_scope_key, result, exempt, opf_findings)
         return result
 
-    def _apply_second_pass(self, session_scope_key: str, text: str, exempt: re.Pattern | None) -> str:
-        """Run the second-pass detector over *text* and substitute findings."""
-        with time_detector(f"second_pass_{type(self._second_pass).__name__}"):
-            opf_findings = self._second_pass.detect(text) or []
+    def _expand_known_shorthand(self, scope: str, text: str) -> str:
+        read_known = partial(self._vault.known_values, scope)
+        for match, full in reversed(list(_protected_refs(text, read_known))):
+            if full is not None:
+                text = text[:match.start()] + full + text[match.end():]
+        return text
+
+    def _regex_findings(self, scope: str, text: str, exempt: re.Pattern | None) -> list[PIIFinding]:
+        findings = detect_pii(text, excluded_categories=self._excluded_categories, config=self._config)
+        if not findings:
+            return []
+        read_known = partial(self._vault.known_values, scope)
+        ref_spans = [match.span() for match, _ in _protected_refs(text, read_known)]
+        exempt_spans = _exempt_spans(text, exempt)
+        # An email or URL can cross an existing token. Keep its maskable
+        # pieces separate so restoration reads them in order.
+        pieces = (PIIFinding(finding.detector, start, end, finding.placeholder)
+                  for finding in findings
+                  if not _inside_exemption(finding.start, finding.end, exempt_spans)
+                  for start, end in _outside_tokens(finding.start, finding.end, ref_spans))
+        return _merge_findings(sorted(pieces, key=lambda finding: (finding.start, finding.end)))
+
+    def _apply_second_pass(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
+                           opf_findings: list) -> str:
+        """Substitute second-pass findings over the exact input they describe."""
         if not opf_findings:
             return text
 
@@ -259,7 +277,30 @@ class PIIVirtualizer:
     def anonymize_structured(self, session_scope_key: str, payload: Any) -> Any:
         """Recursively anonymize PII in dicts, lists, and strings."""
         exempt = _exempt_pattern(self._exempt_values)
-        return self._walk(payload, lambda text: self._anonymize_text(session_scope_key, text, exempt))
+        predicted = None
+        detect_many = getattr(self._second_pass, "detect_many", None)
+        if detect_many is not None:
+            # Predict byte-identical second-pass inputs without learning new
+            # values. The ordinary in-order walk can learn a token in one leaf
+            # and change a later leaf. A changed detector input is read afresh.
+            candidates = dict.fromkeys(
+                self._expand_known_shorthand(
+                    session_scope_key, self._replace_known_values(session_scope_key, _normalize_input(text), exempt)
+                )
+                for text in extract_strings(payload) if text)
+            # The second pass only sees input the regex pass has covered.
+            # A candidate needing new vault tokens waits for the ordered walk.
+            texts = [text for text in candidates if not self._regex_findings(session_scope_key, text, exempt)]
+            if texts:
+                try:
+                    with time_detector(f"second_pass_{type(self._second_pass).__name__}"):
+                        findings = detect_many(texts)
+                    predicted = dict(zip(texts, findings, strict=True))
+                except Exception as exc:
+                    # A speculative input can differ from what the ordered
+                    # pass will see. Retry actual inputs without logging text.
+                    logger.warning("PII detector batch failed (%s); retrying actual inputs", type(exc).__name__)
+        return self._walk(payload, lambda text: self._anonymize_text(session_scope_key, text, exempt, predicted))
 
     # ------------------------------------------------------------------
     # Rehydrate (ref tokens → raw PII)
