@@ -426,13 +426,15 @@ def build_second_pass_detector(
 
 
 def _exempt_pattern(values: Callable[[], Iterable[str]] | None) -> re.Pattern | None:
+    """Each exempt value as a whole word in any letter case: people type a place's name in
+    whatever case comes to hand. An inflected or longer word is not the name and stays masked."""
     if values is None:
         return None
     names = sorted(filter(None, {_normalize_input(value) for value in values()}), key=len, reverse=True)
     if not names:
         return None
     union = "|".join(map(re.escape, names))
-    return _compile_uncached(rf"(?<!\w)(?=({union})(?!\w))", 0)
+    return _compile_uncached(rf"(?<!\w)(?=({union})(?!\w))", re.IGNORECASE)
 
 
 def _exempt_spans(text: str, exempt: re.Pattern | None) -> list[tuple[int, int]]:

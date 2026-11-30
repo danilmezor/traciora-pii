@@ -352,29 +352,48 @@ def test_the_exemption_and_input_have_the_same_normalization(vault, scope):
     assert pii.anonymize_text(scope, name) == "Аптека No5"
 
 
-def test_exempt_values_are_current_and_match_exact_whole_words(vault, scope):
+def test_exempt_values_are_current_and_match_whole_words_in_any_case(vault, scope):
     import re
     from traciora_pii._detector_common import LLMFinding
 
     class Detector:
         def detect(self, text):
             return [LLMFinding("synthetic", match.start(), match.end(), "[PERSON_NAME]", None)
-                    for match in re.finditer(r"Dana Voles?|dana vole", text)]
+                    for match in re.finditer(r"(?i)dana voles?", text)]
 
     exempt = {"Dana Vole", "reception@example.org"}
     virtualizer = PIIVirtualizer(vault, second_pass_detector=Detector(), exempt_values=lambda: exempt)
     # An existing token is still valid when it comes from the model, but the known-value
-    # phase must leave that same exact spelling visible when it is now a site name.
+    # phase must leave that same spelling visible when it is now a site name.
     vault.get_or_create_token(scope, "[STREET_ADDRESS]", "Dana Vole")
     vault.get_or_create_token(scope, "[PERSON_NAME]", "Vole")
     vault.get_or_create_token(scope, "[EMAIL]", "reception@example.org")
-    source = "Dana Vole; reception@example.org; dana vole; Dana Voles"
+    source = "Dana Vole; reception@example.org; dana vole; DANA VOLE; Dana Voles"
     masked = virtualizer.anonymize_text(scope, source)
-    assert masked.startswith("Dana Vole; reception@example.org;")
-    assert "dana vole" not in masked and "Dana Voles" not in masked
+    # A person types a site's name in whatever case comes to hand; only a longer word is not it.
+    assert masked.startswith("Dana Vole; reception@example.org; dana vole; DANA VOLE;")
+    assert "Dana Voles" not in masked
     assert virtualizer.rehydrate_text(scope, masked) == source
     exempt.clear()
     assert "Dana Vole" not in virtualizer.anonymize_text(scope, "Dana Vole")
+
+
+def test_a_site_name_in_any_case_stays_but_an_inflected_or_longer_name_is_masked(vault, scope):
+    import re
+    from traciora_pii._detector_common import LLMFinding
+
+    # Stands in for the second pass on a Russian street used as a site's name: it tags the
+    # street in every form, and a person whose surname is the same word.
+    class Detector:
+        def detect(self, text):
+            return [LLMFinding("synthetic", match.start(), match.end(), "[PERSON_NAME]", None)
+                    for match in re.finditer(r"(?i)(?:ольга )?мельничн\w+", text)]
+
+    virtualizer = PIIVirtualizer(vault, second_pass_detector=Detector(), exempt_values=lambda: {"Мельничная"})
+    masked = virtualizer.anonymize_text(scope, "мельничная 3 м; МЕЛЬНИЧНАЯ; на Мельничной; Ольга Мельничная")
+    assert masked.startswith("мельничная 3 м; МЕЛЬНИЧНАЯ; на person_name_ref:")
+    assert "Мельничной" not in masked and "Ольга" not in masked
+    assert masked.count("person_name_ref:") == 2
 
 
 def test_structured_batch_keeps_the_ordered_detector_inputs(vault, scope):
