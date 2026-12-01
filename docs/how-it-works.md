@@ -104,6 +104,11 @@ removed, so a value split by invisible characters is still found.
   A value that was never detected can still reach the model provider.
 - **Excluded categories.** A category you exclude stays visible to the model
   and to any downstream detector.
+- **Exempt values.** `PIIVirtualizer(exempt_values=...)` names text that is
+  never masked, such as a business's own site names. Each one is kept where it
+  stands as a whole word, in any letter case. A person whose name is spelled
+  the same as one of them goes to the model as written. An inflected form or a
+  longer name that contains it is masked as usual.
 - **Hosted second passes.** An LLM or other hosted detector receives the text
   that remains after the regex pass, including the names and addresses it is
   asked to find.
