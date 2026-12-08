@@ -231,12 +231,18 @@ def replay_identity_case(virtualizer: PIIVirtualizer, case: Any, *, scripted: Op
                                             mention.placeholder, token))
             by_text[mention.text] = token
         restored = virtualizer.rehydrate_text(scope, anonymized)
+        # A merged name may restore in its record's form (decision 2), and a
+        # phone in the first format its token was given (one number, one token).
         allowed = text
         for start, end, mention in reversed(placed):
             token = by_text.get(mention.text)
-            record = case.people.get(mention.person)
-            if token and mention.placeholder == "[PERSON_NAME]" and vault.resolve_token(scope, token) == record:
-                allowed = allowed[:start] + record + allowed[end:]
+            shown = vault.resolve_token(scope, token) if token else None
+            if shown is None:
+                continue
+            same = (shown == case.people.get(mention.person) if mention.placeholder == "[PERSON_NAME]"
+                    else re.sub(r"\D", "", shown)[-10:] == re.sub(r"\D", "", mention.text)[-10:])
+            if same:
+                allowed = allowed[:start] + shown + allowed[end:]
         run.steps.append(StepSeen(index, kind, text, anonymized, restored, allowed))
         return by_text
 
@@ -260,6 +266,9 @@ def replay_identity_case(virtualizer: PIIVirtualizer, case: Any, *, scripted: Op
             run.calls.append(CallSeen(index, step.tool, passed,
                                       case.record_id(step.expect) if step.expect else None, got))
             mentions = [Mention(person, name, record=True) for person, name in case.people.items() if name in result]
+            mentions += [Mention(person, value, "phone", record=True)
+                         for person, fields in case.customers.items() for value in fields.values() if value in result]
+            mentions.sort(key=lambda m: result.index(m.text))
             through(index, "tool", result, mentions, None, ())
 
     for seen in run.mentions:
