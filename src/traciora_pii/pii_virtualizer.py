@@ -145,7 +145,7 @@ class PIIVirtualizer:
     # ------------------------------------------------------------------
 
     def _replace_known_values(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
-                              *, learn: bool = True) -> str:
+                              *, learn: bool = True, deferred: list | None = None) -> str:
         known = self._vault.known_values(session_scope_key)
         if not known.values:
             return text
@@ -156,9 +156,12 @@ class PIIVirtualizer:
             self._known_matchers[known] = matcher
         if matcher is None:
             return text
+        # Case-form windows first, longest first: a stored two-word form («полозову
+        # ивану», a token of its own) must not take the front of a longer known
+        # name («полозову ивану ренатовичу») and leave the rest as text.
+        text = self._replace_known_name_forms(session_scope_key, text, exempt, learn=learn)
         token_spans = [match.span() for match, _ in _protected_refs(text, lambda: known)]
-        text = matcher.replace(text, _exempt_spans(text, exempt), token_spans)
-        return self._replace_known_name_forms(session_scope_key, text, exempt, learn=learn)
+        return matcher.replace(text, _exempt_spans(text, exempt), token_spans, deferred)
 
     def _replace_known_name_forms(self, scope: str, text: str, exempt: re.Pattern | None,
                                   *, learn: bool = True) -> str:
@@ -273,22 +276,24 @@ class PIIVirtualizer:
         across the whole result, whatever its shape or order. A last known-value
         pass catches, in every text, a name decided in another one.
         """
-        staged = [self._stage_text(scope, text, exempt, predicted) for text in texts]
+        deferred: list = []
+        staged = [self._stage_text(scope, text, exempt, predicted, deferred) for text in texts]
         raws = [text[start:end] for text, spans in staged
                 for start, end, placeholder, _ in spans if placeholder == "[PERSON_NAME]"]
         if not any(spans for _, spans in staged):
-            return [text for text, _ in staged]
+            out = [text for text, _ in staged]
+            return [self._replace_known_values(scope, t, exempt) if t else t for t in out] if deferred else out
         # Inference above runs outside the vault lock; the token writes share
         # one transaction of their own.
         with self._vault.batch():
             names = self._name_tokens(scope, raws)
             out = [self._substitute(scope, text, spans, names) for text, spans in staged]
-        if names:
+        if names or deferred:
             out = [self._replace_known_values(scope, text, exempt) if text else text for text in out]
         return out
 
     def _stage_text(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
-                    predicted: dict[str, list] | None) -> tuple[str, list]:
+                    predicted: dict[str, list] | None, deferred: list | None = None) -> tuple[str, list]:
         """One text through every pass but the name decisions: the text, and the
         second pass's spans in it (names undecided)."""
         if not text:
@@ -299,7 +304,8 @@ class PIIVirtualizer:
         # value the detectors would miss in this text (a plate without its
         # keyword, a name the model does not catch twice) never goes back
         # out as text.
-        text = self._replace_known_values(session_scope_key, text, exempt)
+        text = self._replace_known_values(session_scope_key, text, exempt,
+                                          deferred=deferred if self._second_pass is not None else None)
         # If clipping puts another ref beside a shorthand, its original word
         # boundary disappears. Give it its full spelling while it still has one.
         text = self._expand_known_shorthand(session_scope_key, text)
@@ -493,7 +499,7 @@ class PIIVirtualizer:
             candidates = dict.fromkeys(
                 self._expand_known_shorthand(
                     session_scope_key,
-                    self._replace_known_values(session_scope_key, _normalize_input(text), exempt, learn=False),
+                    self._replace_known_values(session_scope_key, _normalize_input(text), exempt, learn=False, deferred=[]),
                 )
                 for text in extract_strings(payload) if text)
             # The second pass only sees input the regex pass has covered.
@@ -662,6 +668,7 @@ class _NameIndex:
         self.window_tokens: set[str] = set()
         self.window_lengths: set[int] = set()
         self.prefixes: set[str] = set()       # first three folded letters of a record word's forms
+        self.stored: dict[str, str] = {}      # a stored form of two or more words, lowercase -> its token
         self._ordinary: dict[str, bool] = {}  # word -> it has an ordinary, non-name reading
 
     def extend(self, known: KnownValues) -> None:
@@ -673,6 +680,8 @@ class _NameIndex:
             if not words:
                 continue
             self.names.setdefault(value.ref_token, []).append(words)
+            if len(words) >= 2:
+                self.stored.setdefault(_name_text_key(value.raw_value), value.ref_token)
             if name_reads_nominative(words):
                 self.records.setdefault(value.ref_token, []).append(words)
                 if len(words) >= 2 and all(len(word.folded) > 1 for word in words):
@@ -725,6 +734,9 @@ class _NameIndex:
             return None  # every word capitalised: the detector's text
         if not all(_CYRILLIC_RE.search(w) and not _LATIN_LETTER_RE.search(w) for w in written):
             return None  # an ordinary-reading test means nothing outside Russian
+        stored = self.stored.get(_name_text_key(text[window[0].start():window[-1].end()]))
+        if stored is not None:
+            return stored, ()  # a form already decided stays decided (rule 1, in any letter case)
         if not all(_fold(w)[:3] in self.prefixes for w in written):
             return None
         words = name_forms(text[window[0].start():window[-1].end()], _cache=self.words)
@@ -780,6 +792,9 @@ _COMMA_RE = re.compile(r"[ \u00a0]*,[ \u00a0]*")
 _LATIN_CELL_RE = re.compile(r"[|;\t\r\n]")
 _CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
 _LATIN_LETTER_RE = re.compile(r"[A-Za-z\u00c0-\u024f]")
+# A capitalised word right after or right before a span, joined by plain spaces.
+_TITLE_WORD_AFTER = re.compile(r"[ \u00a0]+[A-ZА-ЯЁ][a-zа-яё]")
+_TITLE_WORD_BEFORE = re.compile(r"(?<![\w-])[A-ZА-ЯЁ][a-zа-яё]+[ \u00a0]+$")
 _GLUE = ".-+@/"
 
 
@@ -1020,11 +1035,12 @@ class _KnownValueMatcher:
     """One compiled pattern over a session's known values."""
 
     def __init__(self, pattern: re.Pattern, folded: dict[str, str], exact: dict[str, str],
-                 names: dict[str, str]):
+                 names: dict[str, str], lone: frozenset[str] = frozenset()):
         self._pattern = pattern
         self._folded = folded  # vault-normalized value -> token
         self._exact = exact    # significant characters -> token
         self._names = names    # a full name of two or more words, vault-normalized -> token
+        self._lone = lone      # the exact keys that are a one-word name
 
     @classmethod
     def build(cls, values: Iterable[KnownValue], excluded_categories) -> _KnownValueMatcher | None:
@@ -1033,6 +1049,7 @@ class _KnownValueMatcher:
         folded: dict[str, str] = {}
         exact: dict[str, str] = {}
         names: dict[str, str] = {}
+        lone: set[str] = set()
         # Oldest first: when two tokens share a value, the first one wins.
         for value in values:
             if category_is_excluded(value.pii_type, excluded_categories):
@@ -1051,6 +1068,8 @@ class _KnownValueMatcher:
                 # One word keeps its case: a lowercase common word that is also a
                 # first name never becomes a person.
                 exact.setdefault(significant, value.ref_token)
+                if value.pii_type == "[PERSON_NAME]":
+                    lone.add(significant)
         if not folded and not exact and not names:
             return None
         union = "|".join(
@@ -1062,9 +1081,18 @@ class _KnownValueMatcher:
         # keep up to 512 of these large patterns, and with them the session's
         # raw values after the session is closed.
         pattern = _compile_uncached(f"{_KNOWN_LEFT}(?:{union}){_KNOWN_RIGHT}", 0)
-        return cls(pattern, folded, exact, names)
+        return cls(pattern, folded, exact, names, frozenset(lone))
 
-    def replace(self, text: str, exempt: list[tuple[int, int]], token_spans: list[tuple[int, int]]) -> str:
+    def replace(self, text: str, exempt: list[tuple[int, int]], token_spans: list[tuple[int, int]],
+                deferred: list | None = None) -> str:
+        """Each known value in *text* becomes its token.
+
+        With *deferred* given, a one-word name standing next to a capitalised word
+        is left alone and noted there: it may be part of a full name the detector
+        is about to find («Кондратьев» in «Кондратьев Елисей Фомич»), which must
+        get its own token rather than be cut. The caller runs the pass again
+        after the detector, without *deferred*.
+        """
         token_starts = [start for start, _ in token_spans]
         parts: list[str] = []
         pos = 0
@@ -1081,6 +1109,10 @@ class _KnownValueMatcher:
             token = (self._names.get(_name_text_key(span)) or self._folded.get(_normalize_value(span))
                      or self._exact.get(_significant(span)))
             if token is None:
+                continue
+            if (deferred is not None and _significant(span) in self._lone
+                    and (_TITLE_WORD_AFTER.match(text, end) or _TITLE_WORD_BEFORE.search(text, 0, start))):
+                deferred.append((start, end))
                 continue
             parts.append(text[pos:start])
             parts.append(token)

@@ -51,7 +51,7 @@ def test_known_limits_are_reported_not_hidden(report):
 
 def test_the_bucket_runs_through_the_paid_driver_and_leaves_the_others_alone():
     queries = load_identity_bucket()
-    assert len(queries) == len(load_identity_cases()) == 16
+    assert len(queries) == len(load_identity_cases()) == 19
     assert all(q.bucket == "identity" and q.available_tools == IDENTITY_QUERY_TOOLS for q in queries)
     assert all(q.expected_tool_calls for q in queries)
     assert not [q for q in load_dataset() if q.bucket == "identity"]
@@ -66,3 +66,14 @@ def test_the_directory_tools_are_only_in_identity_queries():
     assert {"directory_list", "directory_find"}.isdisjoint(t.name for t in _filter_tools_for_query(tools, other))
     identity = load_identity_bucket()[0]
     assert {t.name for t in _filter_tools_for_query(tools, identity)} == set(IDENTITY_QUERY_TOOLS)
+
+
+def test_a_full_staff_list_with_the_detector_off_names_no_wrong_person_and_masks_no_prose():
+    from benchmarks.pii_evaluation.dataset.identity_staff import LATIN_PROSE, LATIN_STAFF, PROSE, STAFF
+    from benchmarks.pii_evaluation.measure_vault_ref_stability import false_alarm_runs, staff_runs
+
+    result = staff_runs(STAFF)
+    assert sum(row["wrong"] for row in result["rows"].values()) == 0
+    assert sum(row["partly plain"] for row in result["rows"].values()) == 0
+    assert false_alarm_runs(STAFF, PROSE)["masked"] == []
+    assert false_alarm_runs(LATIN_STAFF, LATIN_PROSE)["masked"] == []

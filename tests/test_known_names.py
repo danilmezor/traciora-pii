@@ -295,3 +295,20 @@ def test_a_first_name_with_a_fleeting_vowel_passes_the_cheap_gate(vault):
     # «Лев» declines as «Льва», «Льву»: their first letters are not the record's.
     token = _record(vault, "Бортников Лев")
     assert _plain(vault).anonymize_text("s", "передай бортникову льву") == f"передай {token}"
+
+
+def test_a_stored_two_word_form_does_not_take_the_front_of_a_longer_known_name(vault):
+    _record(vault, "Полозов Иван Глебович")
+    renatovich = _record(vault, "Полозов Иван Ренатович")
+    pii = _plain(vault)
+    (both,) = _tokens(pii.anonymize_text("s", "напиши полозову ивану"))  # fits both namesakes
+    assert both != renatovich
+    assert pii.anonymize_text("s", "напиши полозову ивану ренатовичу") == f"напиши {renatovich}"
+
+
+def test_a_form_once_decided_keeps_its_token_in_any_letter_case(vault):
+    token = _record(vault, "Ильин Роман")
+    pii = _plain(vault)
+    assert pii.anonymize_text("s", "передай ильину роману") == f"передай {token}"
+    pii.anonymize_text("s", "смены ильина романа нет")  # reads as a woman's name: a token of its own
+    assert pii.anonymize_text("s", "передай ИЛЬИНУ РОМАНУ") == f"передай {token}"

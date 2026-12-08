@@ -339,3 +339,26 @@ def test_the_genitive_in_lowercase_gets_its_own_token_with_the_detector_off(vaul
     out = PIIVirtualizer(vault, excluded_categories=[]).anonymize_text("s", "смены александра иванова нет")
     (genitive,) = _tokens(out)
     assert genitive != man and out == f"смены {genitive} нет"
+
+
+# ----------------------------------------------------------------------
+# Decision 4: a lone word typed first never cuts a full name seen later
+# ----------------------------------------------------------------------
+
+def test_a_lone_surname_typed_first_does_not_cut_the_full_name_seen_later(vault):
+    pii = _virtualizer(vault, "Кондратьев", "Кондратьев Елисей Фомич")
+    (lone,) = _tokens(pii.anonymize_text("s", "Кондратьев сегодня на смене?"))
+    source = {"crew": "Смена: Кондратьев Елисей Фомич (повар)."}
+    out = pii.anonymize_structured("s", source)
+    (full,) = _tokens(out["crew"])
+    assert out["crew"] == f"Смена: {full} (повар)."  # nothing of the name left as text
+    assert full != lone
+    assert pii.rehydrate_structured("s", out) == source
+    assert pii.anonymize_text("s", "Кондратьев опоздал") == f"{lone} опоздал"
+
+
+def test_a_lone_surname_beside_a_name_the_detector_misses_still_never_leaves_as_text(vault):
+    pii = _virtualizer(vault, "Кондратьев")
+    (lone,) = _tokens(pii.anonymize_text("s", "Кондратьев сегодня на смене?"))
+    out = pii.anonymize_text("s", "Смена: Кондратьев Елисей")
+    assert out == f"Смена: {lone} Елисей"

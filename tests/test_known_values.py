@@ -399,9 +399,8 @@ def test_a_finding_is_cut_where_it_cannot_be_one_name(vault, scope, listed, expe
 # Known limits, written as tests so a later change shows up
 # ----------------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="Known limit: a first name known alone is replaced by the known-value "
-                                       "pass before the detector sees the full name, so the person splits in two.")
-def test_limit_a_known_first_name_followed_by_the_full_name(vault, scope):
+def test_a_known_first_name_followed_by_the_full_name_is_not_cut(vault, scope):
+    # Was a known limit: the one-word value cut the full name before the detector saw it.
     virtualizer = _names_virtualizer(vault, "Зиновий", "Кукушкин", "Зиновий Кукушкин")
     virtualizer.anonymize_text(scope, "Зиновий придёт?")
     out = virtualizer.anonymize_text(scope, "Да, Зиновий Кукушкин придёт")

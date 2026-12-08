@@ -280,7 +280,9 @@ def identity_case_scores(run: Any) -> Dict[str, Any]:
     ``wrong_merges`` tokens that cover mentions of two different people;
     ``round_trip`` share of turns and tool results that restore to what went
                    in, a merged mention restored in its record's form allowed;
-    ``shown_form`` share of merged tokens that show the record's form once seen.
+    ``shown_form`` share of merged tokens that show the record's form once seen;
+    ``lone_joined`` lone words whose token a full name also carries (decision 4:
+                   a lone surname or first name keeps its own token).
 
     ``holds`` adds the case's own checks: no stored name holds a list or cell
     separator, and every call answered with the expected person.
@@ -305,6 +307,8 @@ def identity_case_scores(run: Any) -> Dict[str, Any]:
         if seen.token:
             people_by_token[seen.token].add(seen.person)
     wrong = sorted(token for token, people in people_by_token.items() if len(people) > 1)
+    full_tokens = {m.token for m in run.mentions if m.token and m.flag != "lone"}
+    lone_joined = [m.text for m in run.mentions if m.flag == "lone" and m.token in full_tokens]
 
     restored = sum(1 for step in run.steps if step.restored in (step.original, step.allowed))
 
@@ -332,6 +336,7 @@ def identity_case_scores(run: Any) -> Dict[str, Any]:
         "one_token": _ratio(hits, total),
         "one_token_counts": (hits, total),
         "wrong_merges": len(wrong),
+        "lone_joined": lone_joined,
         "round_trip": _ratio(restored, len(run.steps)),
         "round_trip_counts": (restored, len(run.steps)),
         "shown_form": _ratio(shown_hits, shown_total),
@@ -343,6 +348,7 @@ def identity_case_scores(run: Any) -> Dict[str, Any]:
     }
     scores["holds"] = (
         scores["wrong_merges"] == 0
+        and not lone_joined
         and (scores["one_token"] in (None, 1.0))
         and (scores["round_trip"] in (None, 1.0))
         and (scores["shown_form"] in (None, 1.0))
@@ -381,6 +387,8 @@ def identity_markdown(report: Mapping[str, Any], *, title: str) -> str:
             notes.append(f"separator in {len(c['separator_values'])} stored name(s)")
         if not c["calls_ok"]:
             notes.append("lookup failed")
+        if c["lone_joined"]:
+            notes.append(f"lone word joined a full name: {', '.join(c['lone_joined'])}")
         holds = "yes" if c["holds"] else "no" + (f" ({'; '.join(notes)})" if notes else "")
         lines.append(
             f"| `{c['case']}` | {_cell(c['one_token'], c['one_token_counts'])} | {c['wrong_merges']} | "

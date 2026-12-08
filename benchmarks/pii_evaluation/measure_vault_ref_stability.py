@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -216,18 +217,28 @@ def replay_identity_case(virtualizer: PIIVirtualizer, case: Any, *, scripted: Op
     last_user: Dict[str, Optional[str]] = {}
     # Every form a person is declared in: before the record is seen, a merged
     # mention restores in the form its token was first given.
+    # A lone word is never a form of a full name: it is not declared as one.
     declared: Dict[str, set] = {person: {name} for person, name in case.people.items()}
     for step in case.steps:
         for mention in step.mentions:
-            declared.setdefault(mention.person, set()).add(mention.text)
+            if mention.flag != "lone":
+                declared.setdefault(mention.person, set()).add(mention.text)
 
-    def through(index: int, kind: str, text: str, mentions: Sequence[Any], names, phones) -> Dict[str, Optional[str]]:
+    def through(index: int, kind: str, text: str, mentions: Sequence[Any], names, phones,
+                payload: Any = None) -> Dict[str, Optional[str]]:
         if scripted is not None:
             scripted.names = tuple(names) if names is not None else tuple(
                 m.text for m in mentions if m.placeholder == "[PERSON_NAME]")
             scripted.phones = tuple(phones)
-        anonymized = (virtualizer.anonymize_text(scope, text) if kind == "user"
-                      else virtualizer.anonymize_structured(scope, text))
+        if payload is not None:
+            # A structured tool result: anonymized as one, read back leaf by leaf.
+            from traciora_pii.pii_virtualizer import extract_strings
+
+            anonymized = "\n".join(extract_strings(virtualizer.anonymize_structured(scope, payload)))
+            text = "\n".join(extract_strings(payload))
+        else:
+            anonymized = (virtualizer.anonymize_text(scope, text) if kind == "user"
+                          else virtualizer.anonymize_structured(scope, text))
         covered = _covering_tokens(text, anonymized, [m.text for m in mentions])
         by_text: Dict[str, Optional[str]] = {}
         placed = _place(text, mentions)
@@ -244,8 +255,8 @@ def replay_identity_case(virtualizer: PIIVirtualizer, case: Any, *, scripted: Op
         for start, end, mention in reversed(placed):
             token = by_text.get(mention.text)
             shown = vault.resolve_token(scope, token) if token else None
-            if shown is None:
-                continue
+            if shown is None or mention.flag == "lone":
+                continue  # a lone word restores as itself
             same = (shown in declared.get(mention.person, ()) if mention.placeholder == "[PERSON_NAME]"
                     else re.sub(r"\D", "", shown)[-10:] == re.sub(r"\D", "", mention.text)[-10:])
             if same:
@@ -258,7 +269,7 @@ def replay_identity_case(virtualizer: PIIVirtualizer, case: Any, *, scripted: Op
             last_user = through(index, "user", step.text, step.mentions, step.detect, step.detect_phone)
         elif step.kind == "tool":
             body = case.lists[step.list_id]
-            through(index, "tool", body.text, body.mentions, body.detect, ())
+            through(index, "tool", body.text, body.mentions, body.detect, (), body.payload)
         else:
             token = last_user.get(step.of)
             passed = (vault.resolve_token(scope, token) if token else None) or step.of
@@ -379,11 +390,236 @@ def detector_off_markdown(counts: Dict[str, Tuple[int, int]], title: str) -> str
     return "\n".join(lines)
 
 
+# ----------------------------------------------------------------------
+# A full staff list in one session, the detector off: every person typed in
+# lowercase, capitals and other case forms; then ordinary prose that names
+# nobody on the list
+# ----------------------------------------------------------------------
+
+STAFF_KINDS = (
+    ("record's words, lowercase", "record", str.lower),
+    ("record's words, capitals", "record", str.upper),
+    ("other case forms, lowercase", "forms", str.lower),
+    ("other case forms, capitals", "forms", str.upper),
+    ("other case forms, sentence-initial capital", "forms", lambda text: text[:1].upper() + text[1:]),
+)
+
+
+CASES = ("datv", "ablt", "gent")
+_MASC_ENDINGS = {"datv": "у", "ablt": "ым", "gent": "а", "accs": "а"}
+_FEMN_ENDINGS = {"datv": "ой", "ablt": "ой", "gent": "ой", "accs": "у"}
+
+
+def _suffix_case(word: str, gender: Optional[str], case: str) -> str:
+    """An -ов/-ин surname pymorphy3 does not know, inflected by its ending; anything else as is."""
+    if gender == "masc" and re.search(r"(ов|ев|ёв|ин|ын)$", word):
+        return word + _MASC_ENDINGS[case]
+    if gender == "femn" and re.search(r"(ова|ева|ёва|ина|ына)$", word):
+        return word[:-1] + _FEMN_ENDINGS[case]
+    return word
+
+
+def _staff_forms(record: str) -> List[Tuple[str, str]]:
+    """The record in the dative, instrumental and genitive, with and without a patronymic."""
+    import pymorphy3
+
+    morph = pymorphy3.MorphAnalyzer()
+    names = {"Name", "Surn", "Patr"}
+    words = record.split()
+    # Records are «Surname Given [Patronymic]»: the given name says the gender.
+    gender = next((g for p in morph.parse(words[1]) if {"Name", "nomn"} <= p.tag.grammemes
+                   for g in ("masc", "femn") if g in p.tag.grammemes), None)
+    variants = [words] + ([words[:2]] if len(words) == 3 else [])
+    forms = []
+    for variant in variants:
+        for case in CASES:
+            out = []
+            for word in variant:
+                parsed = next((p for p in morph.parse(word)
+                               if p.tag.POS == "NOUN" and p.tag.grammemes & names
+                               and {"sing", "nomn"} <= p.tag.grammemes
+                               and (gender is None or gender in p.tag.grammemes)), None)
+                inflected = parsed.inflect({case}) if parsed is not None else None
+                if inflected is not None:
+                    out.append(inflected.word)
+                else:
+                    out.append(_suffix_case(word.lower(), gender, case))
+            form = " ".join(out)
+            if form != " ".join(variant).lower() and form not in [f for f, _ in forms]:
+                forms.append((form, case))
+    return forms
+
+
+def _staff_session(staff: Sequence[str]):
+    """A vault session that has seen *staff* once, as rows of a structured tool result."""
+    from traciora_pii.pii_vault import REF_TOKEN_PATTERN
+
+    vault = PIIVaultStore(db_path=":memory:", encryption_key=Fernet.generate_key())
+    scripted = ScriptedNameDetector()
+    seen = PIIVirtualizer(vault, second_pass_detector=scripted, excluded_categories=[])
+    plain = PIIVirtualizer(vault, excluded_categories=[])
+    scope = "staff"
+    vault.open_session(scope)
+    scripted.names, scripted.phones = tuple(staff), ()
+    rows = seen.anonymize_structured(scope, [{"name": name, "role": "сотрудник"} for name in staff])
+    tokens = {}
+    for name, row in zip(staff, rows):
+        assert REF_TOKEN_PATTERN.fullmatch(row["name"]), (name, row)
+        tokens[name] = row["name"]
+    return vault, plain, scope, tokens
+
+
+def staff_runs(staff: Sequence[str]) -> Dict[str, Any]:
+    """Each person typed after the list, every kind, one session, no detector.
+
+    A mention is one of: plain text (whole or partly), the right person's token,
+    a fresh token, or another person's token (wrong). Expected outcomes: a form
+    that fits two people (two namesakes without the patronymic) wants a fresh
+    token; a man's genitive that reads as a woman's nominative, when she is on
+    the list, is the plan's known limit and carries her token.
+    """
+    from traciora_pii.pii_vault import REF_TOKEN_PATTERN
+
+    import pymorphy3
+
+    morph = pymorphy3.MorphAnalyzer()
+    # Every form each record takes, the accusative and the nominative included:
+    # a form two records share fits both people, and wants a token of its own.
+    global CASES
+    saved, CASES = CASES, ("datv", "ablt", "gent", "accs")
+    owners: Dict[str, set] = defaultdict(set)
+    nominative: Dict[str, str] = {}
+    for name in staff:
+        for variant in [name.split()] + ([name.split()[:2]] if len(name.split()) == 3 else []):
+            owners[" ".join(variant).lower()].add(name)
+            nominative.setdefault(" ".join(variant).lower(), name)
+        for form, _ in _staff_forms(name):
+            owners[form].add(name)
+    CASES = saved
+    women = {" ".join(name.split()[:2]).lower() for name in staff}
+
+    def reads_as_womans_name(form: str) -> bool:
+        given = form.split()[1]
+        return any({"Name", "femn", "sing", "nomn"} <= p.tag.grammemes for p in morph.parse(given))
+
+    def is_man(name: str) -> bool:
+        return any({"Name", "masc", "nomn"} <= p.tag.grammemes for p in morph.parse(name.split()[1]))
+    rows = {label: Counter() for label, _, _ in STAFF_KINDS}
+    listed: List[Tuple[str, str, str, str]] = []
+    # One session per kind of writing, so a form typed in lowercase does not
+    # catch the same form in capitals for it.
+    for label, source, write in STAFF_KINDS:
+        vault, plain, scope, tokens = _staff_session(staff)
+        for name in staff:
+            items = [(name, "nomn")] if source == "record" else _staff_forms(name)
+            for text, case in items:
+                written = write(text)
+                prefix, suffix = (("", " пришёл сегодня") if label.endswith("capital") else ("напиши ", " сегодня"))
+                out = plain.anonymize_text(scope, prefix + written + suffix)
+                middle = out[len(prefix):len(out) - len(suffix)] if (
+                    out.startswith(prefix) and out.endswith(suffix)) else None
+                two = " ".join(text.split()[:2]).lower()
+                # A record's own nominative is that person (the plain-nominative rule).
+                ambiguous = len(owners.get(text.lower(), ())) > 1 and text.lower() not in nominative
+                genitive_limit = case == "gent" and two in women and two != " ".join(name.split()[:2]).lower()
+                # A man's genitive that reads as a woman's name: refused by the
+                # plain-nominative rule, a token of its own (rule 6b).
+                refused = (case == "gent" and not genitive_limit and is_man(name)
+                           and reads_as_womans_name(text.lower()))
+                if middle == written:
+                    outcome = "plain"
+                elif middle is None or not REF_TOKEN_PATTERN.fullmatch(middle):
+                    outcome = "partly plain"
+                elif middle == tokens[name]:
+                    outcome = "right"
+                elif middle in tokens.values():
+                    outcome = "limit" if genitive_limit else "wrong"
+                else:
+                    outcome = "fresh"
+                expected = ("limit" if genitive_limit else "fresh" if ambiguous or refused else "right")
+                rows[label][outcome] += 1
+                rows[label]["total"] += 1
+                fine = outcome == expected or (expected == "limit" and outcome == "fresh")
+                rows[label]["as expected"] += fine
+                if not fine:
+                    listed.append((label, written, outcome, expected))
+        vault.close_session(scope)
+    return {"rows": rows, "listed": listed, "people": len(staff)}
+
+
+def false_alarm_runs(staff: Sequence[str], prose: str) -> Dict[str, Any]:
+    """Every prose line, as written, in lowercase and in capitals, after the list; no detector."""
+    from traciora_pii.pii_vault import REF_TOKEN_PATTERN
+
+    vault, plain, scope, _ = _staff_session(staff)
+    masked: List[Tuple[str, str, str]] = []
+    words = 0
+    for line in prose.splitlines():
+        if not line.strip():
+            continue
+        for label, write in (("as written", str), ("lowercase", str.lower), ("capitals", str.upper)):
+            text = write(line)
+            words += len(text.split())
+            out = plain.anonymize_text(scope, text)
+            for token in REF_TOKEN_PATTERN.findall(out):
+                masked.append((label, text, vault.resolve_token(scope, token) or token))
+    vault.close_session(scope)
+    return {"words": words, "masked": masked}
+
+
+def staff_markdown(result: Dict[str, Any], title: str) -> str:
+    lines = [f"## {title}", "",
+             f"{result['people']} people seen once in one tool result; each then typed with no detector. "
+             "One session per row: the whole list, then every person in that writing.", "",
+             "| Written as | Mentions | Plain text | Partly plain | Right person's token | Fresh token | "
+             "Wrong person | Known limit (her token) | As expected |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    total = Counter()
+    for label, row in result["rows"].items():
+        total.update(row)
+        n = row["total"]
+        cells = [f"{row[k] / n:.2f} ({row[k]})" for k in ("plain", "partly plain", "right", "fresh")]
+        lines.append(f"| {label} | {n} | " + " | ".join(cells) + f" | {row['wrong']} | {row['limit']} | "
+                     f"{row['as expected']}/{n} |")
+    n = total["total"]
+    cells = [f"{total[k] / n:.2f} ({total[k]})" for k in ("plain", "partly plain", "right", "fresh")]
+    lines.append(f"| **all** | {n} | " + " | ".join(cells) + f" | {total['wrong']} | {total['limit']} | "
+                 f"{total['as expected']}/{n} |")
+    if result["listed"]:
+        lines += ["", "Not as expected:", ""]
+        lines += [f"- {label}: «{written}» → {outcome} (expected {expected})"
+                  for label, written, outcome, expected in result["listed"]]
+    return "\n".join(lines)
+
+
+def false_alarm_markdown(result: Dict[str, Any], title: str) -> str:
+    lines = [f"## {title}", "", f"{result['words']} words; windows masked: {len(result['masked'])}"]
+    lines += [f"- {label}: «{text}» → masked as «{shown}»" for label, text, shown in result["masked"]]
+    return "\n".join(lines)
+
+
+def _staff_main(args) -> int:
+    from benchmarks.pii_evaluation.dataset.identity_staff import LATIN_PROSE, LATIN_STAFF, PROSE, STAFF
+
+    label = args.label or "this library"
+    text = "\n\n".join([
+        staff_markdown(staff_runs(STAFF), f"Full staff list, detector off ({label})"),
+        false_alarm_markdown(false_alarm_runs(STAFF, PROSE), f"False alarms, Russian prose ({label})"),
+        false_alarm_markdown(false_alarm_runs(LATIN_STAFF, LATIN_PROSE), f"False alarms, Latin prose ({label})"),
+    ])
+    print(text)
+    if args.output:
+        Path(args.output).write_text(text + "\n", encoding="utf-8")
+    return 0
+
+
 def _identity_main(args) -> int:
     from benchmarks.pii_evaluation.dataset.identity import load_identity_cases
     from benchmarks.pii_evaluation.metrics_argfidelity import identity_report, identity_markdown
 
     cases = load_identity_cases()
+    if args.identity == "staff":
+        return _staff_main(args)
     if args.identity == "detector-off":
         text = detector_off_markdown(detector_off_runs(cases), title=args.label or "known-value pass, detector off")
         print(text)
@@ -447,11 +683,13 @@ def main(argv=None) -> int:
     parser.add_argument("--label", default=None,
                         help="Free-text label printed alongside the numbers "
                              "so multiple invocations can be tagged in a log.")
-    parser.add_argument("--identity", choices=["scripted", "encoder", "detector-off"], default=None,
+    parser.add_argument("--identity", choices=["scripted", "encoder", "detector-off", "staff"], default=None,
                         help="Measure the identity bucket instead: 'scripted' returns each case's "
                              "declared name spans (free, no model); 'encoder' runs the configured "
                              "encoder (ruBERT for ru); 'detector-off' types each listed person "
-                             "with no detector after their record was seen once.")
+                             "with no detector after their record was seen once; 'staff' does the "
+                             "same over a full staff list in one session, then runs ordinary prose "
+                             "against it for false alarms.")
     parser.add_argument("--details", action="store_true",
                         help="With --identity, print every anonymized step and call.")
     parser.add_argument("--output", default=None, help="With --identity, also write the table here.")

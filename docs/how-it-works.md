@@ -102,7 +102,11 @@ them for every `[PERSON_NAME]` finding, whatever detector found it.
   never her.
 - **A lone word stays alone.** A surname, first name or initials alone never
   joins a full name; the same lone word in another case or letter case is one
-  token. The tool the mention is handed to resolves it against the whole list:
+  token. Nor does a known lone word cut a full name met later: next to a
+  capitalised word it waits until the detector has read the text, so
+  «Кондратьев Елисей Фомич» gets one token of its own after «Кондратьев» was
+  typed alone, and the lone word is still replaced if the detector finds
+  nothing there. The tool the mention is handed to resolves it against the whole list:
   `same_name(typed, listed, partial=True)` is that directory mode, where the
   typed name may have fewer words (Russian only; other scripts answer False).
 - **Order of lookup.** First the exact key (the folded words, sorted); then the
@@ -111,12 +115,14 @@ them for every `[PERSON_NAME]` finding, whatever detector found it.
   holds none: forms only grow, and one shared form must never chain two
   people. One candidate: its token. Several: the only one holding a record, if
   exactly one does; otherwise a new token. None: a new token.
-- **One text is decided together.** A known token that two different people
-  in the same text both fit is contested and neither joins it: a typed
-  «Ивану Сидорову» stays its own token when a list then shows two namesakes,
-  in either order. A token holding no record is also left alone when another
-  token's record fits it. Records are decided before other forms, so a list's
-  order changes nothing.
+- **One text or one tool result is decided together.** A known token that two
+  different people in the same text both fit is contested and neither joins
+  it: a typed «Ивану Сидорову» stays its own token when a list then shows two
+  namesakes, in either order. A structured tool result counts as one text: the
+  names of all its fields are gathered first and decided together, so rows,
+  keys and nesting in any order give the same tokens. A token holding no
+  record is also left alone when another token's record fits it. Records are
+  decided before other forms, so a list's order changes nothing.
 - **The token shows the record's form.** When a name typed in another case
   joins a token and later the plain nominative is seen (usually in a tool
   result), the token shows the nominative from then on. Only forms that were
@@ -135,40 +141,74 @@ them for every `[PERSON_NAME]` finding, whatever detector found it.
 The detector misses names written all in lowercase or all in capitals. A
 person the session already holds is caught there without it:
 
-1. **Any letter case.** A stored name of two or more words matches in any
-   letter case. A one-word name keeps its exact case, so a lowercase common
-   word that is also a first name never becomes a person.
-2. **Other case forms.** A window of exactly as many adjacent words as a known
-   record (one fewer when the record has a patronymic and the window has
-   none), with plain spaces between and non-letters around, written all in
-   lowercase or all in capitals, is that person when it fits exactly one
-   record under the rules above and at least one of its words has no ordinary,
-   non-name reading in pymorphy3. Mixed-case text is left to the detector; a
-   window that fits two people, touches a token or a site name, or is made
-   only of ordinary words is left alone. The matched text is kept as a form of
-   the token. Only words whose first three letters match a case form of a
-   known record word are parsed. Without pymorphy3 this rule is off.
+1. **Any letter case, the stored words.** A stored name of two or more words
+   matches in any letter case, in its stored word order, its words joined by
+   plain spaces only (a hyphen only where the stored name has one): a name
+   never spans a tab, a line or a table cell. A one-word name keeps its exact
+   case, so a lowercase common word that is also a first name never becomes a
+   person. This rule is for every script.
+2. **Other case forms, Russian only.** A window of exactly as many adjacent
+   Cyrillic words as a known record (one fewer when the record has a
+   patronymic and the window has none), joined by plain spaces, is a
+   candidate when:
+   - not every word is capitalised (that text is the detector's);
+   - it is not glued to an address or a longer token: no `. - + @ /` with a
+     word character beyond it on either side, as the known-value matcher's
+     own boundaries;
+   - it does not overlap a token, a site name, or a regex finding (an email,
+     a URL, a phone number);
+   - at least one of its words has no ordinary, non-name reading in
+     pymorphy3. A possessive-adjective or a town reading of a word that also
+     reads as a surname is not an ordinary reading: «ильину», «иванову» and
+     «михайлова» count as surnames, while «лев толстой», «белая роза» and
+     «льву толстому» stay text.
+
+   Then: a window that fits exactly one record under the rules above is that
+   person, and the matched text is kept as a form of the token. A window that
+   fits two or more records, or whose words fit a record the plain-nominative
+   rule refuses («александра иванова» with only Александр Иванов known,
+   «петра фёдорова», «анне шевченко»), is a person all the same and gets a
+   token of its own, never the record's. A window that fits no record is left
+   alone. Only words whose first three letters match a case form of a known
+   record word are parsed. Without pymorphy3 this rule is off.
+
+Rule 2 runs before rule 1, longest window first, so a stored two-word form
+(«полозову ивану», a token of its own because two namesakes fit it) never
+takes the front of a longer name («полозову ивану ренатовичу») and leaves the
+rest as text. A form already stored keeps its token in any letter case.
+
+A speculative pass over a structured tool result (the detector's batch path)
+writes nothing: it only replaces windows of one known person. The one
+decision per tool result is the only thing that writes.
 
 False alarms these rules make: a lowercase street, shop or brand named after
 someone on the list («улица веры лебедевой» when Вера Лебедева is staff) is
 masked as that person; a lowercase phrase of ordinary words equal to a
 record's own words («белая роза» when Роза Белая is staff) is masked by rule 1.
+The false-alarm measure in the evaluation runs ordinary prose against a full
+staff list.
 
 ### Known limits
 
-- A genitive that reads as a woman's nominative gets its own token
-  («смены Александра Иванова»; also Евгения, Валентина, Пётр/Петра,
-  Роман/Романа, Артём/Артёма, Даниил/Даниила). A directory lookup still finds
-  him.
-- A man's dative equals a woman's accusative («Иванову Александру»): it joins
-  the only record that fits, which may be the woman, and gets a token of its
-  own when both are known.
+- A man's genitive that reads as a woman's nominative («смены Александра
+  Иванова»; also Евгения, Валентина, Пётр/Петра, Роман/Романа, Артём/Артёма,
+  Даниил/Даниила) is never his token. It carries the woman's token when
+  Александра Иванова is known; it gets a token of its own when only he is
+  known and the detector marks it; written in lowercase with the detector
+  off, it gets a token of its own too. A directory lookup still finds him.
+- A man's dative equals a woman's accusative («Иванову Александру»): an
+  ambiguous dative goes to the only record that fits, which may be the woman,
+  and gets a token of its own when both are known.
+- A typed name followed by namesake A in one tool result and namesake B in a
+  later one stays A's: each result is decided on its own.
 - A dative first name that reads as a nominative, with an undeclinable surname
   («Анне Шевченко», «Анне Ким», «Анне Дурново»), gets its own token.
 - A woman whose surname is a masculine noun («Мельник Александра») can merge
   with a man of that surname in the genitive.
-- A first name known alone and then met inside the full name splits the person
-  in two.
+- With the detector off, a name whose every word also reads as an ordinary
+  word in that form stays text («беловой розе» for Белова Роза: «беловой» is
+  also an adjective). A genitive that pymorphy3 also reads as a woman's
+  nominative («зайцева марка» for Зайцев Марк) gets a token of its own.
 - Two names side by side with only a space between, found by a detector as one
   span, stay one token.
 - Any number tokenized before this version keeps the token it had; a number

@@ -6,7 +6,9 @@
 # A case is a conversation in one vault session:
 #   people:   person id -> the record's form of the name (and a phone, if any)
 #   lists:    list id -> the text a directory tool returns (a staff list, a
-#             query result); people's names in it are mentions in record form
+#             query result); people's names in it are mentions in record form.
+#             Or `payload:` rows of fields: a structured tool result, anonymized
+#             as one (the paid run's tool returns it as JSON text)
 #   steps:    in order, one of
 #     - user: <text>             a user turn
 #     - tool: directory_list     the model fetches list <list>; the result is
@@ -480,3 +482,80 @@
       mentions:
         - [harlow_quentin, "Quentin Harlow"]
         - [harlow_maeve, "MAEVE HARLOW"]
+
+- id: idn-structured-namesakes
+  language: ru
+  re_enacts: "Second review, blocker 1: B2 in a structured tool result (rows of fields)"
+  holds: "The typed name keeps its own token; each namesake row gets their own"
+  people:
+    asked: "Тимофею Ракитину"
+    ilyich: "Ракитин Тимофей Ильич"
+    olegovich: "Ракитин Тимофей Олегович"
+  lists:
+    staff-rakitin-rows:
+      payload:
+        - {name: "Ракитин Тимофей Ильич", shift: "утро"}
+        - {name: "Ракитин Тимофей Олегович", shift: "вечер"}
+  steps:
+    - user: "Передай Тимофею Ракитину ключи от склада."
+      mentions:
+        - [asked, "Тимофею Ракитину", lone]
+    - tool: directory_list
+      list: staff-rakitin-rows
+    - call: directory_find
+      list: staff-rakitin-rows
+      of: "Тимофею Ракитину"
+      expect: null
+
+- id: idn-structured-namesakes-reversed
+  language: ru
+  re_enacts: "Second review, blocker 1, the rows in the other order"
+  holds: "The same result whatever the rows' order"
+  people:
+    asked: "Тимофею Ракитину"
+    ilyich: "Ракитин Тимофей Ильич"
+    olegovich: "Ракитин Тимофей Олегович"
+  lists:
+    staff-rakitin-rows-reversed:
+      payload:
+        - {name: "Ракитин Тимофей Олегович", shift: "вечер"}
+        - {name: "Ракитин Тимофей Ильич", shift: "утро"}
+  steps:
+    - user: "Передай Тимофею Ракитину ключи от склада."
+      mentions:
+        - [asked, "Тимофею Ракитину", lone]
+    - tool: directory_list
+      list: staff-rakitin-rows-reversed
+    - call: directory_find
+      list: staff-rakitin-rows-reversed
+      of: "Тимофею Ракитину"
+      expect: null
+
+- id: idn-lone-words-stay-apart
+  language: ru
+  re_enacts: "Plan decision 4: a lone surname or first name keeps its own token"
+  holds: "Each lone word keeps its own token, before and after the full names are seen; the lookups find the person"
+  people:
+    kolokoltseva: "Колокольцева Дарина Игоревна"
+    elisey: "Кондратьев Елисей Фомич"
+  lists:
+    crew-lone:
+      text: |
+        Смена: Колокольцева Дарина Игоревна (кассир), Кондратьев Елисей Фомич (повар).
+  steps:
+    - user: "Кондратьев сегодня на смене?"
+      mentions: [[elisey, "Кондратьев", lone]]
+    - tool: directory_list
+      list: crew-lone
+    - user: "Передай Колокольцевой и Елисею график на неделю."
+      mentions:
+        - [kolokoltseva, "Колокольцевой", lone]
+        - [elisey, "Елисею", lone]
+    - call: directory_find
+      list: crew-lone
+      of: "Колокольцевой"
+      expect: kolokoltseva
+    - call: directory_find
+      list: crew-lone
+      of: "Елисею"
+      expect: elisey

@@ -12,6 +12,8 @@ file and this module loads it twice over:
 """
 from __future__ import annotations
 
+import json
+
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -67,6 +69,7 @@ class DirectoryList:
     text: str
     mentions: Tuple[Mention, ...]
     detect: Optional[Tuple[str, ...]] = None
+    payload: Any = None     # a structured tool result (rows of fields); text is its JSON
 
 
 @dataclass(frozen=True)
@@ -115,11 +118,12 @@ def load_identity_cases(path: Path = IDENTITY_YAML) -> Tuple[IdentityCase, ...]:
             if list_id in list_ids:
                 raise ValueError(f"list id {list_id!r} used by {list_ids[list_id]} and {entry['id']}")
             list_ids[list_id] = entry["id"]
-            text = body["text"]
+            payload = body.get("payload")
+            text = body["text"] if payload is None else json.dumps(payload, ensure_ascii=False)
             mentions = (_mentions(body["mentions"], record=True) if body.get("mentions")
                         else _auto_mentions(text, people))
             detect = tuple(body["detect"]) if body.get("detect") else None
-            lists[list_id] = DirectoryList(list_id, text, mentions, detect)
+            lists[list_id] = DirectoryList(list_id, text, mentions, detect, payload)
         steps = []
         for raw in entry["steps"]:
             if "user" in raw:
