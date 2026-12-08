@@ -214,6 +214,12 @@ def replay_identity_case(virtualizer: PIIVirtualizer, case: Any, *, scripted: Op
     vault.open_session(scope)
     run = CaseRun(case)
     last_user: Dict[str, Optional[str]] = {}
+    # Every form a person is declared in: before the record is seen, a merged
+    # mention restores in the form its token was first given.
+    declared: Dict[str, set] = {person: {name} for person, name in case.people.items()}
+    for step in case.steps:
+        for mention in step.mentions:
+            declared.setdefault(mention.person, set()).add(mention.text)
 
     def through(index: int, kind: str, text: str, mentions: Sequence[Any], names, phones) -> Dict[str, Optional[str]]:
         if scripted is not None:
@@ -231,7 +237,8 @@ def replay_identity_case(virtualizer: PIIVirtualizer, case: Any, *, scripted: Op
                                             mention.placeholder, token))
             by_text[mention.text] = token
         restored = virtualizer.rehydrate_text(scope, anonymized)
-        # A merged name may restore in its record's form (decision 2), and a
+        # A merged name may restore in its record's form (decision 2), or before
+        # the record is seen in another declared form of the same person, and a
         # phone in the first format its token was given (one number, one token).
         allowed = text
         for start, end, mention in reversed(placed):
@@ -239,7 +246,7 @@ def replay_identity_case(virtualizer: PIIVirtualizer, case: Any, *, scripted: Op
             shown = vault.resolve_token(scope, token) if token else None
             if shown is None:
                 continue
-            same = (shown == case.people.get(mention.person) if mention.placeholder == "[PERSON_NAME]"
+            same = (shown in declared.get(mention.person, ()) if mention.placeholder == "[PERSON_NAME]"
                     else re.sub(r"\D", "", shown)[-10:] == re.sub(r"\D", "", mention.text)[-10:])
             if same:
                 allowed = allowed[:start] + shown + allowed[end:]
@@ -287,11 +294,102 @@ def identity_runs(virtualizer: PIIVirtualizer, cases: Sequence[Any], *,
     return [replay_identity_case(virtualizer, case, scripted=scripted) for case in cases]
 
 
+# ----------------------------------------------------------------------
+# The known-value pass alone: a record seen once, then the person typed with
+# no detector at all
+# ----------------------------------------------------------------------
+
+DETECTOR_OFF_KINDS = (
+    ("record's words, lowercase", "record", str.lower),
+    ("record's words, capitals", "record", str.upper),
+    ("another case form, lowercase", "form", str.lower),
+    ("another case form, capitals", "form", str.upper),
+    ("another case form, title case (detector's job)", "form", lambda text: " ".join(
+        word[:1].upper() + word[1:] for word in text.split())),
+)
+
+
+def _case_forms(record: str) -> List[str]:
+    """The record in the dative and the instrumental, each word inflected keeping the gender."""
+    import pymorphy3
+
+    morph = pymorphy3.MorphAnalyzer()
+    names = {"Name", "Surn", "Patr"}
+    gender = next((g for w in record.split() for p in morph.parse(w)
+                   if "Name" in p.tag.grammemes and "nomn" in p.tag.grammemes
+                   for g in ("masc", "femn") if g in p.tag.grammemes), None)
+    forms = []
+    for case in ("datv", "ablt"):
+        words = []
+        for word in record.replace(",", " ").split():
+            parsed = next((p for p in morph.parse(word)
+                           if p.tag.POS == "NOUN" and p.tag.grammemes & names
+                           and {"sing", "nomn"} <= p.tag.grammemes
+                           and (gender is None or gender in p.tag.grammemes or "Fixd" in p.tag.grammemes)), None)
+            inflected = parsed.inflect({case}) if parsed is not None else None
+            words.append(inflected.word if inflected is not None else word.lower())
+        form = " ".join(words)
+        if form != " ".join(record.replace(",", " ").lower().split()):
+            forms.append(form)
+    return forms
+
+
+def detector_off_runs(cases: Sequence[Any]) -> Dict[str, Tuple[int, int]]:
+    """Per kind of writing: (mentions that went out as plain text, mentions).
+
+    Each record of a Russian case is seen once in a tool result through the
+    scripted detector; then the person is typed in a user turn with no
+    detector, as the encoder misses lowercase and capital names.
+    """
+    vault = PIIVaultStore(db_path=":memory:", encryption_key=Fernet.generate_key())
+    scripted = ScriptedNameDetector()
+    seen = PIIVirtualizer(vault, second_pass_detector=scripted, excluded_categories=[])
+    plain = PIIVirtualizer(vault, excluded_categories=[])
+    counts = {label: [0, 0] for label, _, _ in DETECTOR_OFF_KINDS}
+    for case in cases:
+        if case.language != "ru":
+            continue
+        listed = {person for list_id in case.lists for person in case.list_people(list_id)}
+        for person in sorted(listed):
+            record = case.people[person]
+            if len(record.split()) < 2:
+                continue
+            forms = _case_forms(record)
+            for label, source, write in DETECTOR_OFF_KINDS:
+                for text in ([record] if source == "record" else forms):
+                    written = write(text)
+                    if written == text and source == "record":
+                        continue
+                    scope = f"off:{case.id}:{person}:{label}:{written}"
+                    vault.open_session(scope)
+                    scripted.names, scripted.phones = (record,), ()
+                    seen.anonymize_structured(scope, f"Сотрудник: {record}, смена")
+                    out = plain.anonymize_text(scope, f"напиши {written} сегодня")
+                    counts[label][0] += written in out
+                    counts[label][1] += 1
+                    vault.close_session(scope)
+    return {label: (plain_count, total) for label, (plain_count, total) in counts.items()}
+
+
+def detector_off_markdown(counts: Dict[str, Tuple[int, int]], title: str) -> str:
+    lines = [f"## {title}", "", "| Written as | Went out as plain text |", "|---|---:|"]
+    for label, (plain_count, total) in counts.items():
+        share = f"{plain_count / total:.2f}" if total else "n/a"
+        lines.append(f"| {label} | {share} ({plain_count}/{total}) |")
+    return "\n".join(lines)
+
+
 def _identity_main(args) -> int:
     from benchmarks.pii_evaluation.dataset.identity import load_identity_cases
     from benchmarks.pii_evaluation.metrics_argfidelity import identity_report, identity_markdown
 
     cases = load_identity_cases()
+    if args.identity == "detector-off":
+        text = detector_off_markdown(detector_off_runs(cases), title=args.label or "known-value pass, detector off")
+        print(text)
+        if args.output:
+            Path(args.output).write_text(text + "\n", encoding="utf-8")
+        return 0
     vault = PIIVaultStore(db_path=":memory:", encryption_key=Fernet.generate_key())
     if args.identity == "scripted":
         scripted = ScriptedNameDetector()
@@ -349,10 +447,11 @@ def main(argv=None) -> int:
     parser.add_argument("--label", default=None,
                         help="Free-text label printed alongside the numbers "
                              "so multiple invocations can be tagged in a log.")
-    parser.add_argument("--identity", choices=["scripted", "encoder"], default=None,
+    parser.add_argument("--identity", choices=["scripted", "encoder", "detector-off"], default=None,
                         help="Measure the identity bucket instead: 'scripted' returns each case's "
                              "declared name spans (free, no model); 'encoder' runs the configured "
-                             "encoder (ruBERT for ru).")
+                             "encoder (ruBERT for ru); 'detector-off' types each listed person "
+                             "with no detector after their record was seen once.")
     parser.add_argument("--details", action="store_true",
                         help="With --identity, print every anonymized step and call.")
     parser.add_argument("--output", default=None, help="With --identity, also write the table here.")

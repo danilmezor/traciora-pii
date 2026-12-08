@@ -180,3 +180,9 @@ def test_without_pymorphy3_rule_1_still_works_and_rule_2_is_off(vault, monkeypat
         assert plain.anonymize_text("s", "передай остапу мельнику") == "передай остапу мельнику"
         plain.anonymize_text("s", "передай остапу мельнику")
     assert sum("pymorphy3 is not installed" in r.message for r in caplog.records) == 1
+
+
+def test_a_first_name_with_a_fleeting_vowel_passes_the_cheap_gate(vault):
+    # «Лев» declines as «Льва», «Льву»: their first letters are not the record's.
+    token = _record(vault, "Бортников Лев")
+    assert _plain(vault).anonymize_text("s", "передай бортникову льву") == f"передай {token}"

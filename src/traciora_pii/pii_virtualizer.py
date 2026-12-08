@@ -606,6 +606,7 @@ class _NameIndex:
                     if any(word.patronymic for word in words) and len(words) >= 3:
                         self.window_lengths.add(len(words) - 1)
                     self.prefixes.update(form[:3] for word in words for form in word.forms)
+                    self.prefixes.update(_case_form_prefixes(words))
             for word in words:
                 for form in word.forms:
                     self.by_form.setdefault(form, set()).add(value.ref_token)
@@ -686,6 +687,22 @@ _INITIAL_DOT_RE = re.compile(r"\.[ \u00a0]*")
 _COMMA_RE = re.compile(r"[ \u00a0]*,[ \u00a0]*")
 _LATIN_CELL_RE = re.compile(r"[|;\t\r\n]")
 _CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
+
+
+def _case_form_prefixes(words: tuple[NameWord, ...]) -> set[str]:
+    """First three letters of every case form of a record's name words: «Лев» gives «льв»
+    too, so «льву» passes the known-value pass's cheap gate."""
+    from ._detector_common import _get_morph
+
+    morph = _get_morph()
+    if morph is None:
+        return set()
+    out: set[str] = set()
+    for word in words:
+        for parsed in morph.parse(word.folded):
+            if parsed.tag.grammemes & {"Name", "Surn", "Patr"}:
+                out.update(_fold(form.word)[:3] for form in parsed.lexeme)
+    return out
 
 
 def _first_name_reading(word: str) -> bool:

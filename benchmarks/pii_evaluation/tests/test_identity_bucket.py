@@ -42,12 +42,16 @@ def test_the_four_measures_meet_their_bars(report):
 
 def test_known_limits_are_reported_not_hidden(report):
     limits = {c["case"]: c["limits"] for c in report["cases"] if c["limits"]}
-    assert limits == {"idn-rare-surname-genitive": ["колокольцева валентина (kolokoltsev)"]}
+    assert limits == {
+        "idn-man-woman-pairs": ["Ярославу Шевченко (yaroslav)"],
+        "idn-dative-chain": ["Ветлугину Александру (woman)"],
+        "idn-rare-surname-genitive": ["колокольцева валентина (kolokoltsev)"],
+    }
 
 
 def test_the_bucket_runs_through_the_paid_driver_and_leaves_the_others_alone():
     queries = load_identity_bucket()
-    assert len(queries) == len(load_identity_cases()) == 12
+    assert len(queries) == len(load_identity_cases()) == 16
     assert all(q.bucket == "identity" and q.available_tools == IDENTITY_QUERY_TOOLS for q in queries)
     assert all(q.expected_tool_calls for q in queries)
     assert not [q for q in load_dataset() if q.bucket == "identity"]

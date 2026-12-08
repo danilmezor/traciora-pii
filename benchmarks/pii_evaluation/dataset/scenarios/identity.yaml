@@ -171,6 +171,118 @@
       mentions:
         - [valentin, "Валентином Сыромятниковым"]
         - [yaroslav, "Ярославом Шевченко"]
+    # Beyond the instrumental: a woman's dative and genitive, a man's prepositional.
+    - user: "Напиши Евгении Лаптевой и Валентине Сыромятниковой."
+      mentions:
+        - [evgeniya, "Евгении Лаптевой"]
+        - [valentina, "Валентине Сыромятниковой"]
+    - user: "Вспомни об Александре Кожемякине и о Валентине Сыромятникове."
+      mentions:
+        - [aleksandr, "Александре Кожемякине"]
+        - [valentin, "Валентине Сыромятникове"]
+    - user: "Почему нет смены у Александры Кожемякиной?"
+      mentions:
+        - [aleksandra, "Александры Кожемякиной"]
+    # A man's dative is a woman's accusative («Ярославу Шевченко»): with both known it
+    # gets a token of its own (a known limit).
+    - user: "Передай Ярославу Шевченко ключи."
+      mentions:
+        - [yaroslav, "Ярославу Шевченко", limit]
+
+- id: idn-bare-name-then-namesakes
+  language: ru
+  re_enacts: "Review B1: a bare name chained two namesakes with patronymics into one token"
+  holds: "Two namesakes listed together never share a token; the bare name joins neither"
+  people:
+    bare: "Тимур Полозов"
+    glebovich: "Полозов Тимур Глебович"
+    renatovich: "Полозов Тимур Ренатович"
+  lists:
+    staff-polozov:
+      text: |
+        Сотрудники: Полозов Тимур Глебович; Полозов Тимур Ренатович.
+  steps:
+    - user: "Тимур Полозов звонил, найди его."
+      mentions:
+        - [bare, "Тимур Полозов", lone]
+    - tool: directory_list
+      list: staff-polozov
+    - call: directory_find
+      list: staff-polozov
+      of: "Тимур Полозов"
+      expect: null
+
+- id: idn-typed-then-namesakes
+  language: ru
+  re_enacts: "Review B2: a typed name went to the last of two namesakes listed after it"
+  holds: "The typed name keeps its own token; each namesake gets their own"
+  people:
+    asked: "Ивану Брыкалову"
+    demidovich: "Брыкалов Иван Демидович"
+    mironovich: "Брыкалов Иван Миронович"
+  lists:
+    staff-brykalov:
+      text: |
+        Сотрудники: Брыкалов Иван Демидович; Брыкалов Иван Миронович.
+  steps:
+    - user: "Передай Ивану Брыкалову ключи от склада."
+      mentions:
+        - [asked, "Ивану Брыкалову", lone]
+    - tool: directory_list
+      list: staff-brykalov
+    - call: directory_find
+      list: staff-brykalov
+      of: "Ивану Брыкалову"
+      expect: null
+
+- id: idn-typed-then-namesakes-reversed
+  language: ru
+  re_enacts: "Review B2, the list in the other order"
+  holds: "The same result whatever the list's order"
+  people:
+    asked: "Ивану Брыкалову"
+    demidovich: "Брыкалов Иван Демидович"
+    mironovich: "Брыкалов Иван Миронович"
+  lists:
+    staff-brykalov-reversed:
+      text: |
+        Сотрудники: Брыкалов Иван Миронович; Брыкалов Иван Демидович.
+  steps:
+    - user: "Передай Ивану Брыкалову ключи от склада."
+      mentions:
+        - [asked, "Ивану Брыкалову", lone]
+    - tool: directory_list
+      list: staff-brykalov-reversed
+    - call: directory_find
+      list: staff-brykalov-reversed
+      of: "Ивану Брыкалову"
+      expect: null
+
+- id: idn-dative-chain
+  language: ru
+  re_enacts: "Review B1: a man's dative, then a woman's and a man's instrumental, chained into one token"
+  holds: "The man and the woman never share a token, in turns or in the list"
+  people:
+    man: "Ветлугин Александр"
+    woman: "Ветлугина Александра"
+  lists:
+    staff-vetlugin:
+      text: |
+        Сотрудники: Ветлугин Александр, склад; Ветлугина Александра, касса.
+  steps:
+    # The dative stands for either («Ветлугину Александру» is his dative and her
+    # accusative) and joins the first who fits: a known limit, not counted.
+    - user: "Позвони Ветлугину Александру насчёт смены."
+      mentions:
+        - [woman, "Ветлугину Александру", limit]
+    - user: "Завтра встреча с Александрой Ветлугиной."
+      mentions:
+        - [woman, "Александрой Ветлугиной"]
+    - user: "А потом с Александром Ветлугиным."
+      mentions:
+        - [man, "Александром Ветлугиным"]
+    - tool: directory_list
+      list: staff-vetlugin
 
 - id: idn-rare-surname-genitive
   language: ru
