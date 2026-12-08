@@ -1,0 +1,257 @@
+"""Which token a name joins: the rules that keep two people apart.
+
+Every name is made up. The fake detector finds the listed names wherever they
+appear, as a second pass would.
+"""
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+
+import pymorphy3  # noqa: F401  (the rules below need it; without it these tests must fail, not skip)
+import pytest
+from cryptography.fernet import Fernet
+
+from traciora_pii import same_name
+from traciora_pii.pii_vault import REF_TOKEN_PATTERN, PIIVaultStore
+from traciora_pii.pii_virtualizer import PIIVirtualizer
+
+
+class Names:
+    def __init__(self, *names, placeholder="[PERSON_NAME]"):
+        self.names = list(names)
+        self.placeholder = placeholder
+
+    def detect(self, text):
+        found, taken = [], []
+        for name in sorted(self.names, key=len, reverse=True):
+            start = text.find(name)
+            while start >= 0:
+                end = start + len(name)
+                if not any(start < right and left < end for left, right in taken):
+                    taken.append((start, end))
+                    found.append(SimpleNamespace(detector="fake", start=start, end=end,
+                                                 placeholder=self.placeholder, lemma=name.lower()))
+                start = text.find(name, end)
+        return sorted(found, key=lambda f: f.start)
+
+
+@pytest.fixture()
+def vault(tmp_path):
+    v = PIIVaultStore(db_path=tmp_path / "vault.db", encryption_key=Fernet.generate_key())
+    v.open_session("s")
+    yield v
+    v.close()
+
+
+def _virtualizer(vault, *names, **kwargs):
+    return PIIVirtualizer(vault, second_pass_detector=Names(*names), excluded_categories=[], **kwargs)
+
+
+def _tokens(text):
+    return REF_TOKEN_PATTERN.findall(text)
+
+
+# ----------------------------------------------------------------------
+# B1: a token's forms never chain two people
+# ----------------------------------------------------------------------
+
+BARE, PETROVICH, SERGEEVICH = "Тимур Полозов", "Тимур Глебович Полозов", "Тимур Ренатович Полозов"
+
+
+def test_a_bare_name_does_not_join_two_patronymic_namesakes_listed_in_one_turn(vault):
+    virtualizer = _virtualizer(vault, BARE, PETROVICH, SERGEEVICH)
+    virtualizer.anonymize_text("s", f"позвони {BARE}")
+    one, two = _tokens(virtualizer.anonymize_structured("s", f"Сотрудники: {PETROVICH}; {SERGEEVICH}"))
+    assert one != two
+
+
+def test_a_bare_name_does_not_join_two_patronymic_namesakes_met_in_three_turns(vault):
+    virtualizer = _virtualizer(vault, BARE, PETROVICH, SERGEEVICH)
+    (bare,) = _tokens(virtualizer.anonymize_text("s", f"позвони {BARE}"))
+    (first,) = _tokens(virtualizer.anonymize_text("s", PETROVICH))
+    (second,) = _tokens(virtualizer.anonymize_text("s", SERGEEVICH))
+    assert first == bare  # the only person who fits: one token, as before
+    assert second != first
+
+
+DATIVE, WOMAN, MAN = "Кожемякину Александру", "Александрой Кожемякиной", "Александром Кожемякиным"
+
+
+def test_a_man_and_a_woman_do_not_chain_through_a_dative_over_three_turns(vault):
+    virtualizer = _virtualizer(vault, DATIVE, WOMAN, MAN)
+    (dative,) = _tokens(virtualizer.anonymize_text("s", f"позвони {DATIVE}"))
+    (woman,) = _tokens(virtualizer.anonymize_text("s", f"встреча с {WOMAN}"))
+    (man,) = _tokens(virtualizer.anonymize_text("s", f"встреча с {MAN}"))
+    assert man != woman
+
+
+def test_a_man_and_a_woman_do_not_chain_through_a_dative_in_one_turn(vault):
+    virtualizer = _virtualizer(vault, DATIVE, WOMAN, MAN)
+    out = virtualizer.anonymize_text("s", f"позвони {DATIVE}, потом встреча с {WOMAN} и с {MAN}")
+    _, woman, man = _tokens(out)
+    assert man != woman
+
+
+# ----------------------------------------------------------------------
+# B2: a typed mention is never handed to one of two namesakes
+# ----------------------------------------------------------------------
+
+TYPED, NAMESAKE_A, NAMESAKE_B = "Ивану Полозову", "Полозов Иван Глебович", "Полозов Иван Ренатович"
+
+
+@pytest.mark.parametrize("listed", [(NAMESAKE_A, NAMESAKE_B), (NAMESAKE_B, NAMESAKE_A)])
+def test_a_typed_mention_stays_apart_from_two_namesakes_listed_after_it(vault, listed):
+    virtualizer = _virtualizer(vault, TYPED, NAMESAKE_A, NAMESAKE_B)
+    (typed,) = _tokens(virtualizer.anonymize_text("s", f"передай {TYPED} ключи"))
+    one, two = _tokens(virtualizer.anonymize_structured("s", "Сотрудники: " + "; ".join(listed)))
+    assert len({typed, one, two}) == 3
+    assert vault.resolve_token("s", typed) == TYPED
+
+
+def test_a_typed_mention_after_two_namesakes_gets_its_own_token(vault):
+    virtualizer = _virtualizer(vault, TYPED, NAMESAKE_A, NAMESAKE_B)
+    one, two = _tokens(virtualizer.anonymize_structured("s", f"Сотрудники: {NAMESAKE_A}; {NAMESAKE_B}"))
+    (typed,) = _tokens(virtualizer.anonymize_text("s", f"передай {TYPED} ключи"))
+    assert len({typed, one, two}) == 3
+
+
+def test_a_third_namesake_does_not_take_a_typed_token_two_known_namesakes_also_fit(vault):
+    third = "Полозов Иван Ильич"
+    virtualizer = _virtualizer(vault, TYPED, NAMESAKE_A, NAMESAKE_B, third)
+    (typed,) = _tokens(virtualizer.anonymize_text("s", f"передай {TYPED} ключи"))
+    virtualizer.anonymize_structured("s", f"Сотрудники: {NAMESAKE_A}; {NAMESAKE_B}")
+    (later,) = _tokens(virtualizer.anonymize_structured("s", f"Новый: {third}"))
+    assert later != typed
+    assert vault.resolve_token("s", typed) == TYPED
+
+
+# ----------------------------------------------------------------------
+# Several candidates
+# ----------------------------------------------------------------------
+
+def test_of_two_candidates_the_one_holding_the_record_takes_a_new_form(vault):
+    # Before this change one person could already hold two tokens: the typed form
+    # under one lemma, the record under another. A new form joins the record.
+    typed = vault.get_or_create_token("s", "[PERSON_NAME]", "Александром Сухомлиновым",
+                                      normalization_key="сухомлиновым александр")
+    record = vault.get_or_create_token("s", "[PERSON_NAME]", "Сухомлинов Александр",
+                                       normalization_key="сухомлин александр")
+    virtualizer = _virtualizer(vault, "Сухомлинову Александру")
+    assert _tokens(virtualizer.anonymize_text("s", "передай Сухомлинову Александру")) == [record]
+    assert record != typed
+
+
+def test_two_candidates_holding_a_record_each_still_give_a_new_token(vault):
+    virtualizer = _virtualizer(vault, NAMESAKE_A, NAMESAKE_B, "Иваном Полозовым")
+    one, two = _tokens(virtualizer.anonymize_structured("s", f"{NAMESAKE_A}; {NAMESAKE_B}"))
+    (typed,) = _tokens(virtualizer.anonymize_text("s", "с Иваном Полозовым"))
+    assert len({one, two, typed}) == 3
+
+
+# ----------------------------------------------------------------------
+# Spelling: initials and stress marks
+# ----------------------------------------------------------------------
+
+def test_initials_with_and_without_a_space_are_one_token(vault):
+    virtualizer = _virtualizer(vault, "Полозов И. Г.", "Полозов И.Г.")
+    first = _tokens(virtualizer.anonymize_text("s", "Приказ: Полозов И. Г."))
+    second = _tokens(virtualizer.anonymize_text("s", "Подпись: Полозов И.Г."))
+    assert first == second and len(first) == 1
+    assert same_name("Полозов И. Г.", "Полозов И.Г.")
+
+
+def test_a_stress_mark_does_not_cut_a_name(vault):
+    stressed = "Поло́зов Игнат"
+    virtualizer = _virtualizer(vault, stressed, "Полозов Игнат")
+    out = virtualizer.anonymize_text("s", f"{stressed} звонил")
+    assert len(_tokens(out)) == 1 and out.endswith(" звонил")
+    assert _tokens(virtualizer.anonymize_text("s", "Полозов Игнат звонил")) == _tokens(out)
+    assert virtualizer.rehydrate_text("s", out) == f"{stressed} звонил"
+
+
+# ----------------------------------------------------------------------
+# Site names: each cut piece is checked
+# ----------------------------------------------------------------------
+
+def test_a_site_name_cut_from_a_finding_stays_text(vault):
+    virtualizer = _virtualizer(vault, "Ромашка | Полозов Игнат", exempt_values=lambda: ["Ромашка"])
+    out = virtualizer.anonymize_text("s", "Ромашка | Полозов Игнат | смена")
+    assert out.startswith("Ромашка | ") and len(_tokens(out)) == 1
+
+
+# ----------------------------------------------------------------------
+# M1: every letter-case form is kept
+# ----------------------------------------------------------------------
+
+def test_every_letter_case_form_is_stored_and_caught_with_the_detector_off(vault):
+    forms = ["Полозов Игнат", "ПОЛОЗОВ ИГНАТ", "полозов игнат"]
+    virtualizer = _virtualizer(vault, *forms)
+    (token,) = {t for form in forms for t in _tokens(virtualizer.anonymize_text("s", f"про {form} тут"))}
+    assert {v.raw_value for v in vault.known_values("s").values} == set(forms)
+    plain = PIIVirtualizer(vault, excluded_categories=[])
+    for form in forms:
+        assert plain.anonymize_text("s", f"ещё {form}") == f"ещё {token}"
+
+
+# ----------------------------------------------------------------------
+# Scale: the shown form changes without reading the session again
+# ----------------------------------------------------------------------
+
+_SURNAMES = ["Полозов", "Сазонов", "Тюлькин", "Бортников", "Лаптев", "Кожемякин", "Гусятников", "Соболев",
+             "Пестряков", "Тюльпанов", "Колокольцев", "Дерюгин", "Лазарев", "Кондратьев", "Сыромятников",
+             "Брыкалов", "Зюзюкин", "Самойлов", "Ветлугин", "Чаусов", "Ермолин", "Голубев"]
+_FIRSTS = ["Глеб", "Остап", "Ренат", "Игнат", "Марат", "Демид", "Мирон", "Прохор", "Ефим", "Тарас", "Влас",
+           "Аким", "Герман", "Родион"]
+
+
+def test_three_hundred_records_after_their_typed_forms_stay_fast(vault, monkeypatch):
+    pairs = [(f"{s} {f}", f"{s}ым {f}ом") for s in _SURNAMES for f in _FIRSTS][:300]
+    virtualizer = PIIVirtualizer(vault, second_pass_detector=_Lines(), excluded_categories=[])
+    virtualizer.anonymize_text("s", "\n".join(typed for _, typed in pairs))
+    decrypts = []
+    real = vault._fernet.decrypt
+    monkeypatch.setattr(vault._fernet, "decrypt", lambda token: decrypts.append(1) or real(token))
+    started = time.perf_counter()
+    out = virtualizer.anonymize_text("s", "\n".join(record for record, _ in pairs))
+    elapsed = time.perf_counter() - started
+    assert len(set(_tokens(out))) == 300
+    assert all(vault.resolve_token("s", t) == record for t, (record, _) in zip(_tokens(out), pairs))
+    # Each swap reads its own row once: no reload of the whole session per swap.
+    assert len(decrypts) < 5 * 300 + 300, len(decrypts)
+    assert elapsed < 30, elapsed
+
+
+class _Lines:
+    def detect(self, text):
+        out, pos = [], 0
+        for line in text.split("\n"):
+            out.append(SimpleNamespace(detector="fake", start=pos, end=pos + len(line),
+                                       placeholder="[PERSON_NAME]", lemma=line.lower()))
+            pos += len(line) + 1
+        return out
+
+
+# ----------------------------------------------------------------------
+# Directory mode: arguments and cost
+# ----------------------------------------------------------------------
+
+def test_directory_mode_rejects_a_value_that_is_not_text():
+    with pytest.raises(TypeError):
+        same_name(("полозов",), "Полозов Игнат", partial=True)
+    with pytest.raises(TypeError):
+        same_name("полозов", 42, partial=True)
+    with pytest.raises(TypeError):
+        same_name(42, "Полозов Игнат")
+
+
+def test_directory_mode_parses_the_typed_name_once_over_a_whole_list(monkeypatch):
+    from traciora_pii import _detector_common
+
+    calls = []
+    real = _detector_common._name_word
+    monkeypatch.setattr(_detector_common, "_name_word", lambda word: calls.append(word) or real(word))
+    listed = [f"{s} {f}" for s in _SURNAMES for f in _FIRSTS]
+    found = [name for name in listed if same_name("полозову игнату", name, partial=True)]
+    assert found == ["Полозов Игнат"]
+    assert len(calls) <= 2, len(calls)

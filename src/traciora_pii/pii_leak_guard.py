@@ -82,7 +82,12 @@ def assert_model_safe(
     if not all_tokens:
         return  # Nothing in vault to leak
 
+    # Every form a token was given counts: a number seen in two formats, a name
+    # in two letter cases.
     raw_values = set(all_tokens.values())
+    known_values = getattr(vault, "known_values", None)
+    if known_values is not None:
+        raw_values |= {value.raw_value for value in known_values(session_scope_key).values}
 
     for text in extract_strings(payload, skip_block):
         if not text:

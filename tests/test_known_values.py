@@ -464,3 +464,40 @@ def test_a_thousand_new_names_in_one_tool_result_stay_fast(vault, scope):
     elapsed = time.perf_counter() - started
     assert len(set(_tokens(out))) == 1000
     assert elapsed < 60, elapsed
+
+
+# ----------------------------------------------------------------------
+# One phone, one token: each format is kept as a form
+# ----------------------------------------------------------------------
+
+class _Phones:
+    def __init__(self, *numbers):
+        self.numbers = numbers
+
+    def detect(self, text):
+        return [SimpleNamespace(detector="fake", start=text.index(n), end=text.index(n) + len(n),
+                                placeholder="[PHONE]", lemma=n) for n in self.numbers if n in text]
+
+
+def test_a_phone_format_the_regex_misses_is_caught_with_the_detector_off_once_seen(vault, scope):
+    record, bare = "+7 (912) 555-01-47", "9125550147"
+    (token,) = _tokens(PIIVirtualizer(vault, excluded_categories=[]).anonymize_text(scope, f"Тел.: {record}"))
+    seen = PIIVirtualizer(vault, second_pass_detector=_Phones(bare), excluded_categories=[])
+    assert _tokens(seen.anonymize_text(scope, f"звонил с {bare}")) == [token]
+    plain = PIIVirtualizer(vault, excluded_categories=[])
+    assert plain.anonymize_text(scope, f"ещё раз {bare}") == f"ещё раз {token}"
+    assert vault.resolve_token(scope, token) == record
+
+
+def test_the_leak_guard_knows_every_format_of_a_phone(vault, scope):
+    from traciora_pii import PIILeakError
+    from traciora_pii.config import load_config
+
+    record, other = "+7 (912) 555-01-47", "8 912 555-01-47"
+    virtualizer = PIIVirtualizer(vault, excluded_categories=[])
+    assert len(set(_tokens(virtualizer.anonymize_text(scope, f"{record}; потом {other}")))) == 1
+    config = load_config()
+    config = config.model_copy(update={"detector": config.detector.model_copy(update={"leak_guard_enabled": True})})
+    for number in (record, other):  # one of the two is the token's shown form, the other a kept form
+        with pytest.raises(PIILeakError):
+            assert_model_safe(f"перезвони на {number}", scope, vault, config=config)

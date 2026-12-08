@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
@@ -112,8 +113,10 @@ def _normalize_person_lemma(span_text: str, lm_lemma: str) -> str:
 # Name identity: one person, whatever form the name is typed in
 # ======================================================================
 
-# Words are split on spaces and commas; a trailing dot (an initial) is dropped.
-_NAME_WORD_SPLIT = re.compile(r"[\s,]+")
+# Words are split on spaces, commas and dots, so «И.П.» and «И. П.» are the same initials.
+_NAME_WORD_SPLIT = re.compile(r"[\s,.]+")
+# Stress marks (acute, grave) are not part of the word: «Ива́нов» is «Иванов».
+_STRESS_RE = re.compile("[\u0300\u0301]")
 _POSSESSIVE_WORD_RE = re.compile(r"['’]s$", re.IGNORECASE)
 # Russian patronymic endings, for when pymorphy3 is absent.
 _PATRONYMIC_RE = re.compile(r"(?:ович|евич|ьич|овн|евн|ичн)[а-я]{0,3}$")
@@ -123,8 +126,14 @@ _GENDERS = frozenset({"masc", "femn"})
 _morph_warned = False
 
 
+def _strip_stress(word: str) -> str:
+    if "\u0300" not in word and "\u0301" not in word:
+        return word
+    return unicodedata.normalize("NFC", _STRESS_RE.sub("", unicodedata.normalize("NFD", word)))
+
+
 def _fold(word: str) -> str:
-    return word.casefold().replace("ё", "е")
+    return _strip_stress(word).casefold().replace("ё", "е")
 
 
 @dataclass(frozen=True)
@@ -156,6 +165,7 @@ def _warn_no_morph() -> None:
 
 
 def _name_word(word: str) -> NameWord:
+    word = _strip_stress(word)
     folded = _fold(word)
     cyrillic = bool(_CYRILLIC_RE.search(word))
     morph = _get_morph() if cyrillic else None
@@ -272,15 +282,43 @@ def _same_full(a: tuple[NameWord, ...], b: tuple[NameWord, ...]) -> bool:
     return _pair_all(left, right, lambda x, y: not x.isdisjoint(y))
 
 
+def _words_of(name) -> tuple[NameWord, ...]:
+    if isinstance(name, tuple) and all(isinstance(word, NameWord) for word in name):
+        return name
+    if isinstance(name, str):
+        return name_forms(name)
+    raise TypeError("same_name compares names given as text or as name_forms() tuples")
+
+
+# The last typed name's word forms. A caller runs directory mode over a whole
+# list with one typed name, so its words are parsed once. One slot only: it
+# holds a single name, replaced by the next one typed.
+_typed_options: tuple[str, list | None] = ("", None)
+
+
+def _typed_word_options(typed: str) -> list | None:
+    global _typed_options
+    last, options = _typed_options
+    if last == typed:
+        return options
+    words = " ".join(typed.casefold().split()).replace(",", " ").split()
+    words = [_strip_stress(word) for word in words]
+    if not words or not all(_RUSSIAN_WORD_RE.fullmatch(word) for word in words):
+        options = None
+    else:
+        options = [_name_word(word).forms for word in words]
+    _typed_options = (typed, options)
+    return options
+
+
 def _same_in_directory(typed: str, listed: str) -> bool:
     """The board's directory rule: each typed word's forms hold a distinct word of the listed name."""
-    words = " ".join(str(typed or "").casefold().split()).replace(",", " ").split()
-    if not words or not all(_RUSSIAN_WORD_RE.fullmatch(word) for word in words):
+    options = _typed_word_options(typed)
+    if not options:
         return False
-    shown = _RUSSIAN_WORD_RE.findall(" ".join(str(listed or "").casefold().split()).replace("ё", "е"))
-    if len(shown) < len(words):
+    shown = _RUSSIAN_WORD_RE.findall(_strip_stress(" ".join(listed.casefold().split())).replace("ё", "е"))
+    if len(shown) < len(options):
         return False
-    options = [_name_word(word).forms for word in words]
     return _pair_all(options, shown, lambda forms, word: word in forms)
 
 
@@ -302,11 +340,16 @@ def same_name(a, b, *, partial: bool = False) -> bool:
     Russian, so the caller keeps its own exact or containment match, as the
     product's board does. Without pymorphy3 both modes compare letter case, ё
     and word order only.
+
+    Both names are text; in the default mode a tuple from :func:`name_forms`
+    is accepted too. Anything else raises ``TypeError``.
     """
     if partial:
+        if not isinstance(a, str) or not isinstance(b, str):
+            raise TypeError("same_name(partial=True) compares two names given as text")
         return _same_in_directory(a, b)
-    words_a = a if isinstance(a, tuple) else name_forms(a)
-    words_b = b if isinstance(b, tuple) else name_forms(b)
+    words_a = _words_of(a)
+    words_b = _words_of(b)
     if not words_a or not words_b:
         return False
     return _same_full(words_a, words_b)

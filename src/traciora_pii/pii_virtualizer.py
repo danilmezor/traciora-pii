@@ -255,7 +255,8 @@ class PIIVirtualizer:
             if finding.placeholder == "[PERSON_NAME]":
                 # One finding, one person: a name never spans a cell or a list.
                 spans.extend((left, right, finding.placeholder, None)
-                             for left, right in _cut_name(text, start, end))
+                             for left, right in _cut_name(text, start, end)
+                             if not _inside_exemption(left, right, exempt_spans))
                 continue
             if finding.placeholder == "[PHONE]":
                 for left, right in identifiers:
@@ -273,10 +274,13 @@ class PIIVirtualizer:
         # one transaction of their own.
         result = text
         with self._vault.batch():
+            names = self._name_tokens(
+                session_scope_key, [text[start:end] for start, end, placeholder, _ in spans
+                                    if placeholder == "[PERSON_NAME]"])
             for start, end, placeholder, lemma in sorted(spans, key=lambda s: (s[0], s[1]), reverse=True):
                 raw = text[start:end]
                 if placeholder == "[PERSON_NAME]":
-                    ref_token = self._name_token(session_scope_key, raw)
+                    ref_token = names[raw]
                 else:
                     ref_token = self._vault.get_or_create_token(
                         session_scope_key,
@@ -298,13 +302,40 @@ class PIIVirtualizer:
         index.extend(known)
         return index
 
-    def _name_token(self, scope: str, raw: str) -> str:
+    def _name_tokens(self, scope: str, raws: list[str]) -> dict[str, str]:
+        """The token of each name found in one text, decided the same in any order.
+
+        A known token that two different people in this text both fit is
+        contested: neither joins it, so a typed «Ивану Сидорову» is never handed
+        to one of two namesakes listed after it. Names that read as a plain
+        nominative (records) are decided first, then the rest, each group in
+        the order of its keys, so the list's order changes nothing.
+        """
+        if not raws:
+            return {}
+        index = self._name_index(scope)
+        parsed = {raw: name_forms(raw, _cache=index.words) for raw in dict.fromkeys(raws)}
+        fitting: dict[str, list[str]] = {}
+        for raw, words in parsed.items():
+            if words:
+                for token in index.candidates(words):
+                    fitting.setdefault(token, []).append(raw)
+        contested = {
+            token for token, fit in fitting.items()
+            if any(not same_name(parsed[x], parsed[y]) for i, x in enumerate(fit) for y in fit[i + 1:])
+        }
+        order = sorted(parsed, key=lambda raw: (not name_reads_nominative(parsed[raw]),
+                                                name_key(parsed[raw]), raw))
+        return {raw: self._name_token(scope, raw, contested) for raw in order}
+
+    def _name_token(self, scope: str, raw: str, contested: frozenset | set = frozenset()) -> str:
         """The token of a person's name, whatever form it is written in.
 
         The exact key (folded words, any order) first; then the session's known
-        names through the matcher. One candidate: its token, and this form is
-        recorded under it. None or several: a new token. The token shows the
-        record's form once a plain nominative form has been seen.
+        names through the matcher (see ``_NameIndex.candidates``), leaving out
+        *contested* tokens. One candidate: its token, and this form is recorded
+        under it. None or several: a new token. The token shows the record's
+        form once a plain nominative form has been seen.
         """
         index = self._name_index(scope)
         words = name_forms(raw, _cache=index.words)
@@ -315,7 +346,7 @@ class PIIVirtualizer:
         key = "name:" + name_key(words)
         token = self._vault.find_token(scope, "[PERSON_NAME]", key)
         if token is None:
-            candidates = index.candidates(words)
+            candidates = [t for t in index.candidates(words) if t not in contested]
             if len(candidates) == 1:
                 token = candidates[0]
         if token is None:
@@ -489,7 +520,8 @@ class _NameIndex:
         self.consumed = 0
         self.words: dict = {}                                  # parsed words, this session only
         self.by_form: dict[str, set[str]] = {}
-        self.names: dict[str, list[tuple[NameWord, ...]]] = {}  # token -> parsed forms
+        self.names: dict[str, list[tuple[NameWord, ...]]] = {}    # token -> parsed forms
+        self.records: dict[str, list[tuple[NameWord, ...]]] = {}  # token -> its plain-nominative forms
         self._seen: set[tuple[str, str]] = set()
 
     def extend(self, known: KnownValues) -> None:
@@ -501,31 +533,60 @@ class _NameIndex:
             if not words:
                 continue
             self.names.setdefault(value.ref_token, []).append(words)
+            if name_reads_nominative(words):
+                self.records.setdefault(value.ref_token, []).append(words)
             for word in words:
                 for form in word.forms:
                     self.by_form.setdefault(form, set()).add(value.ref_token)
         self.consumed = len(known.values)
 
-    def candidates(self, words: tuple[NameWord, ...]) -> list[str]:
-        """Tokens one of whose forms names the same person as *words*.
-
-        A token that holds a plain nominative form, the record's, is compared
-        on those forms only: the record defines the person.
-        """
+    def _near(self, words: tuple[NameWord, ...]) -> set[str]:
         tokens: set[str] = set()
         for word in words:
             for form in word.forms:
                 tokens |= self.by_form.get(form, set())
-        found = []
-        for token in sorted(tokens):
-            forms = self.names.get(token, [])
-            nominative = [form for form in forms if name_reads_nominative(form)]
-            if any(same_name(words, form) for form in (nominative or forms)):
-                found.append(token)
+        return tokens
+
+    def fits(self, words: tuple[NameWord, ...], token: str) -> bool:
+        """*words* name the person of *token*: they match every plain-nominative form it
+        holds (the record defines the person), or every form when it holds none.
+
+        Every form, not any: forms only grow, and one shared form must never chain
+        two people («Иван Сидоров» then two namesakes with patronymics; a man's
+        dative, then a woman's and a man's instrumental).
+        """
+        forms = self.records.get(token) or self.names.get(token)
+        return bool(forms) and all(same_name(words, form) for form in forms)
+
+    def _claimed(self, token: str) -> bool:
+        """A token holding no record, which a known record of another token also fits."""
+        forms = self.names.get(token, [])
+        near: set[str] = set()
+        for form in forms:
+            near |= self._near(form)
+        near.discard(token)
+        return any(all(self.fits(record, token) for record in self.records[other])
+                   for other in near if other in self.records)
+
+    def candidates(self, words: tuple[NameWord, ...]) -> list[str]:
+        """Tokens whose person *words* name (see :meth:`fits`).
+
+        A token holding no record is left out when another token's record also
+        fits it: that typed mention could be either person. Of several
+        candidates, the only one that holds a record is taken; a person split
+        into two tokens before this rule then gains no third token.
+        """
+        found = [token for token in sorted(self._near(words)) if self.fits(words, token)]
+        found = [token for token in found if token in self.records or not self._claimed(token)]
+        if len(found) > 1:
+            with_record = [token for token in found if token in self.records]
+            if len(with_record) == 1:
+                return with_record
         return found
 
 
-_NAME_WORD_RE = re.compile(r"[^\W_]+(?:[-'\u2019][^\W_]+)*")
+# A letter may carry combining marks (a stress mark: «Ива́нов» is one word).
+_NAME_WORD_RE = re.compile(r"(?:[^\W_][\u0300-\u036f]*)+(?:[-'\u2019](?:[^\W_][\u0300-\u036f]*)+)*")
 _SPACES_RE = re.compile(r"[ \u00a0]+")
 _INITIAL_DOT_RE = re.compile(r"\.[ \u00a0]*")
 _COMMA_RE = re.compile(r"[ \u00a0]*,[ \u00a0]*")

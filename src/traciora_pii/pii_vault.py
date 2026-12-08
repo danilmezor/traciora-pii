@@ -351,6 +351,10 @@ class PIIVaultStore:
 
             if row is not None:
                 ref_token = row[0]
+                if pii_type == "[PHONE]":
+                    # Another format of a known number is kept as a form, so the
+                    # known-value pass and the leak guard know it next time.
+                    self._keep_other_format(session_scope_key, ref_token, raw_value, now)
                 self._conn.execute(
                     "UPDATE token_map SET last_seen_at = ?, source = ? "
                     "WHERE session_scope_key = ? AND ref_token = ?",
@@ -430,13 +434,7 @@ class PIIVaultStore:
                 except InvalidToken:
                     logger.warning("PII vault decryption failed for ref=%s", ref_token)
             for form in forms:
-                self._conn.execute(
-                    "INSERT OR IGNORE INTO token_form "
-                    "(session_scope_key, ref_token, form_hash, value_ciphertext, first_seen_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (session_scope_key, ref_token, self._key_hash(session_scope_key, f"{ref_token}\0{form}"),
-                     self._fernet.encrypt(form.encode("utf-8")), now),
-                )
+                self._insert_form(session_scope_key, ref_token, form, now)
             update = "UPDATE token_map SET last_seen_at = ?, source = ?"
             params: list = [now, source]
             if show:
@@ -450,9 +448,32 @@ class PIIVaultStore:
                 (now, session_scope_key),
             )
             self._commit()
-            # The shown value changed in place; this vault reads the session afresh.
-            if show:
-                self._known.pop(session_scope_key, None)
+            # The shown value changed in place, but the cache stays right: both the
+            # old and the new value are rows of token_form, so this session's
+            # known values are the same strings either way.
+
+    def _keep_other_format(self, session_scope_key: str, ref_token: str, raw_value: str, now: str) -> None:
+        shown = self._conn.execute(
+            "SELECT value_ciphertext FROM token_map WHERE session_scope_key = ? AND ref_token = ?",
+            (session_scope_key, ref_token),
+        ).fetchone()
+        try:
+            if shown is not None and self._fernet.decrypt(shown[0]).decode("utf-8") == raw_value:
+                return
+        except InvalidToken:
+            logger.warning("PII vault decryption failed for ref=%s", ref_token)
+        self._insert_form(session_scope_key, ref_token, raw_value, now)
+
+    def _insert_form(self, session_scope_key: str, ref_token: str, form: str, now: str) -> None:
+        """Keep *form* under *ref_token*, once. Hashed as written: «ИВАНОВ ИВАН» and
+        «иванов иван» are two forms, each caught as written by the known-value pass."""
+        form_hash = hashlib.sha256(f"{session_scope_key}:{ref_token}\0{form}".encode()).hexdigest()[:16]
+        self._conn.execute(
+            "INSERT OR IGNORE INTO token_form "
+            "(session_scope_key, ref_token, form_hash, value_ciphertext, first_seen_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (session_scope_key, ref_token, form_hash, self._fernet.encrypt(form.encode("utf-8")), now),
+        )
 
     def resolve_token(self, session_scope_key: str, ref_token: str) -> str | None:
         """Resolve a ref token to its raw value. Returns None if not found or session inactive."""
