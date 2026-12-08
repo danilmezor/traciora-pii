@@ -428,12 +428,13 @@ def test_structured_batch_keeps_the_ordered_detector_inputs(vault, scope):
     payload = {"items": [first, second, second, third], "again": first, "empty": ""}
     masked = virtualizer.anonymize_structured(scope, payload)
     assert detector.batches == [[first, second, third]]
-    # Leaf B recognizes Robin only when the name learned in A has already become a ref.
-    assert all("Dana Vole" not in text and "Robin Lake" not in text for text in masked["items"])
+    # The names of one tool result are decided together, after every leaf has been
+    # read: each leaf's detector input is the one the batch predicted, so no leaf
+    # is read again. A name decided in leaf A is still replaced in leaf B by the
+    # last known-value pass.
+    assert all("Dana Vole" not in text for text in masked["items"])
     assert masked["items"][-1] == third
-    assert any(text.startswith("Tell person_name_ref:") and text.endswith("call Robin Lake")
-               for text in detector.scalars)
-    assert len(detector.scalars) == 3
+    assert detector.scalars == []
     assert virtualizer.rehydrate_structured(scope, masked) == payload
 
     vault.open_session("scalar")
@@ -442,7 +443,12 @@ def test_structured_batch_keeps_the_ordered_detector_inputs(vault, scope):
     def normalized(text):
         return REF_TOKEN_PATTERN.sub("[PERSON]", text)
 
-    assert list(map(normalized, masked["items"])) == list(map(normalized, sequential["items"]))
+    # One text at a time, the detector reads leaf B after A's name became a ref;
+    # this synthetic detector finds Robin only then. Decided together, it does not.
+    assert normalized(sequential["items"][1]) == "Tell [PERSON] to call [PERSON]"
+    assert normalized(masked["items"][1]) == "Tell [PERSON] to call Robin Lake"
+    assert [normalized(t) for i, t in enumerate(masked["items"]) if i != 1 and i != 2] == \
+        [normalized(t) for i, t in enumerate(sequential["items"]) if i != 1 and i != 2]
     assert virtualizer.rehydrate_structured("scalar", sequential) == payload
 
 

@@ -247,12 +247,95 @@ def test_directory_mode_rejects_a_value_that_is_not_text():
 
 
 def test_directory_mode_parses_the_typed_name_once_over_a_whole_list(monkeypatch):
-    from traciora_pii import _detector_common
+    from traciora_pii import _detector_common, typed_name
 
     calls = []
     real = _detector_common._name_word
     monkeypatch.setattr(_detector_common, "_name_word", lambda word: calls.append(word) or real(word))
     listed = [f"{s} {f}" for s in _SURNAMES for f in _FIRSTS]
-    found = [name for name in listed if same_name("полозову игнату", name, partial=True)]
+    typed = typed_name("полозову игнату")  # parsed once, here, by the caller
+    found = [name for name in listed if same_name(typed, name, partial=True)]
     assert found == ["Полозов Игнат"]
     assert len(calls) <= 2, len(calls)
+
+
+def test_directory_mode_keeps_no_typed_name_in_the_process():
+    from traciora_pii import _detector_common
+
+    same_name("полозову игнату", "Полозов Игнат", partial=True)
+    held = [value for value in vars(_detector_common).values()
+            if isinstance(value, tuple) and "полозову игнату" in value]
+    assert not held
+
+
+# ----------------------------------------------------------------------
+# One tool result is decided together, whatever its shape
+# ----------------------------------------------------------------------
+
+def _rows(first, second):
+    return [{"name": first, "role": "повар"}, {"name": second, "role": "бармен"}]
+
+
+def _nested(first, second):
+    return {"chief": {"name": first}, "staff": [{"person": {"full": second, "shift": "ночь"}}]}
+
+
+def _nested_keys_swapped(first, second):
+    return {"staff": [{"person": {"shift": "ночь", "full": second}}], "chief": {"name": first}}
+
+
+def _mixed(first, second):
+    return {"summary": f"Смена: {first}, кухня", "people": [{"name": second}]}
+
+
+@pytest.mark.parametrize("shape", [_rows, _nested, _nested_keys_swapped, _mixed])
+@pytest.mark.parametrize("order", [(NAMESAKE_A, NAMESAKE_B), (NAMESAKE_B, NAMESAKE_A)])
+def test_a_typed_mention_stays_apart_from_namesakes_in_one_structured_tool_result(vault, shape, order):
+    from traciora_pii.pii_leak_guard import extract_strings
+
+    virtualizer = _virtualizer(vault, TYPED, NAMESAKE_A, NAMESAKE_B)
+    (typed,) = _tokens(virtualizer.anonymize_text("s", f"передай {TYPED} ключи"))
+    out = virtualizer.anonymize_structured("s", shape(*order))
+    listed = [t for leaf in extract_strings(out) for t in _tokens(leaf)]
+    assert len(listed) == 2 and len({typed, *listed}) == 3
+    assert vault.resolve_token("s", typed) == TYPED
+    assert virtualizer.rehydrate_structured("s", out) == shape(*order)
+
+
+def test_the_speculative_batch_pass_writes_nothing(vault):
+    record = vault.get_or_create_token("s", "[PERSON_NAME]", "Полозов Игнат", normalization_key="name:полозов|игнат")
+    seen_by_batch = []
+
+    class Batched(Names):
+        def detect_many(self, texts):
+            seen_by_batch.append({v.raw_value for v in vault.known_values("s").values})
+            return [self.detect(text) for text in texts]
+
+    virtualizer = PIIVirtualizer(vault, second_pass_detector=Batched(), excluded_categories=[])
+    out = virtualizer.anonymize_structured("s", {"a": "передай полозову игнату", "b": "смена"})
+    assert seen_by_batch and seen_by_batch[0] == {"Полозов Игнат"}
+    assert out["a"] == f"передай {record}"
+
+
+# ----------------------------------------------------------------------
+# The genitive that reads as a woman's name (decision 1), said as it is
+# ----------------------------------------------------------------------
+
+def test_the_genitive_carries_the_womans_token_when_she_is_known(vault):
+    virtualizer = _virtualizer(vault, "Александра Иванова", "Александр Иванов")
+    woman, man = _tokens(virtualizer.anonymize_structured("s", "Сотрудники: Александра Иванова; Александр Иванов"))
+    assert _tokens(virtualizer.anonymize_text("s", "смены Александра Иванова")) == [woman]
+
+
+def test_the_genitive_gets_its_own_token_when_only_the_man_is_known_and_the_detector_marks_it(vault):
+    virtualizer = _virtualizer(vault, "Александр Иванов", "Александра Иванова")
+    (man,) = _tokens(virtualizer.anonymize_structured("s", "Сотрудник: Александр Иванов"))
+    (genitive,) = _tokens(virtualizer.anonymize_text("s", "смены Александра Иванова"))
+    assert genitive != man
+
+
+def test_the_genitive_in_lowercase_gets_its_own_token_with_the_detector_off(vault):
+    man = vault.get_or_create_token("s", "[PERSON_NAME]", "Александр Иванов", normalization_key="name:x")
+    out = PIIVirtualizer(vault, excluded_categories=[]).anonymize_text("s", "смены александра иванова нет")
+    (genitive,) = _tokens(out)
+    assert genitive != man and out == f"смены {genitive} нет"

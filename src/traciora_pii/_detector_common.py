@@ -269,6 +269,18 @@ def _set_aside_patronymic(a: tuple[NameWord, ...], b: tuple[NameWord, ...]):
     return a, b
 
 
+def same_by_forms(a: tuple[NameWord, ...], b: tuple[NameWord, ...]) -> bool:
+    """The words of two names pair by their forms, the plain-nominative rule aside.
+
+    The known-value pass uses it to tell a person the nominative rule keeps apart
+    from a known record («александра иванова» beside «Александр Иванов») from text
+    that names nobody known.
+    """
+    a, b = _set_aside_patronymic(a, b)
+    return len(a) == len(b) and _pair_all([w.forms for w in a], [w.forms for w in b],
+                                          lambda x, y: not x.isdisjoint(y))
+
+
 def _same_full(a: tuple[NameWord, ...], b: tuple[NameWord, ...]) -> bool:
     a, b = _set_aside_patronymic(a, b)
     if len(a) != len(b):
@@ -290,30 +302,33 @@ def _words_of(name) -> tuple[NameWord, ...]:
     raise TypeError("same_name compares names given as text or as name_forms() tuples")
 
 
-# The last typed name's word forms. A caller runs directory mode over a whole
-# list with one typed name, so its words are parsed once. One slot only: it
-# holds a single name, replaced by the next one typed.
-_typed_options: tuple[str, list | None] = ("", None)
+@dataclass(frozen=True)
+class TypedName:
+    """A typed name parsed once for directory mode, to compare against a whole list.
+
+    Build it with :func:`typed_name` and pass it to ``same_name(typed, listed,
+    partial=True)`` for every listed name. It lives as long as the caller keeps
+    it; nothing is kept in the process.
+    """
+
+    text: str
+    options: tuple | None  # each typed word's forms; None when a word is not Russian
 
 
-def _typed_word_options(typed: str) -> list | None:
-    global _typed_options
-    last, options = _typed_options
-    if last == typed:
-        return options
-    words = " ".join(typed.casefold().split()).replace(",", " ").split()
+def typed_name(text: str) -> TypedName:
+    """Parse a typed name once for :func:`same_name` in directory mode."""
+    if not isinstance(text, str):
+        raise TypeError("typed_name takes a name given as text")
+    words = " ".join(text.casefold().split()).replace(",", " ").split()
     words = [_strip_stress(word) for word in words]
     if not words or not all(_RUSSIAN_WORD_RE.fullmatch(word) for word in words):
-        options = None
-    else:
-        options = [_name_word(word).forms for word in words]
-    _typed_options = (typed, options)
-    return options
+        return TypedName(text, None)
+    return TypedName(text, tuple(_name_word(word).forms for word in words))
 
 
-def _same_in_directory(typed: str, listed: str) -> bool:
+def _same_in_directory(typed: TypedName, listed: str) -> bool:
     """The board's directory rule: each typed word's forms hold a distinct word of the listed name."""
-    options = _typed_word_options(typed)
+    options = typed.options
     if not options:
         return False
     shown = _RUSSIAN_WORD_RE.findall(_strip_stress(" ".join(listed.casefold().split())).replace("ё", "е"))
@@ -342,11 +357,16 @@ def same_name(a, b, *, partial: bool = False) -> bool:
     and word order only.
 
     Both names are text; in the default mode a tuple from :func:`name_forms`
-    is accepted too. Anything else raises ``TypeError``.
+    is accepted too, and in directory mode a :func:`typed_name` for the typed
+    name, so a caller going over a whole list parses it once. Anything else
+    raises ``TypeError``.
     """
     if partial:
-        if not isinstance(a, str) or not isinstance(b, str):
-            raise TypeError("same_name(partial=True) compares two names given as text")
+        if isinstance(a, str):
+            a = typed_name(a)
+        if not isinstance(a, TypedName) or not isinstance(b, str):
+            raise TypeError("same_name(partial=True) compares a typed name (text or typed_name()) "
+                            "with a listed name given as text")
         return _same_in_directory(a, b)
     words_a = _words_of(a)
     words_b = _words_of(b)

@@ -4,6 +4,7 @@ and rehydrate them back to real values.
 from __future__ import annotations
 
 import bisect
+from contextlib import ExitStack
 import logging
 import re
 import unicodedata
@@ -12,7 +13,15 @@ from collections.abc import Callable, Iterable, Iterator
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
-from ._detector_common import NameWord, _fold, name_forms, name_key, name_reads_nominative, same_name
+from ._detector_common import (
+    NameWord,
+    _fold,
+    name_forms,
+    name_key,
+    name_reads_nominative,
+    same_by_forms,
+    same_name,
+)
 from ._latency import time_detector
 from .pii import _uuid_spans, _without_refs, PIIFinding, detect_pii
 from .pii_leak_guard import extract_strings
@@ -135,7 +144,8 @@ class PIIVirtualizer:
     # Anonymize (raw PII → ref tokens)
     # ------------------------------------------------------------------
 
-    def _replace_known_values(self, session_scope_key: str, text: str, exempt: re.Pattern | None) -> str:
+    def _replace_known_values(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
+                              *, learn: bool = True) -> str:
         known = self._vault.known_values(session_scope_key)
         if not known.values:
             return text
@@ -148,18 +158,26 @@ class PIIVirtualizer:
             return text
         token_spans = [match.span() for match, _ in _protected_refs(text, lambda: known)]
         text = matcher.replace(text, _exempt_spans(text, exempt), token_spans)
-        return self._replace_known_name_forms(session_scope_key, text, exempt)
+        return self._replace_known_name_forms(session_scope_key, text, exempt, learn=learn)
 
-    def _replace_known_name_forms(self, scope: str, text: str, exempt: re.Pattern | None) -> str:
-        """Another case form of a known full name, written all in lowercase or all in
-        capitals, becomes that person's token (the detector misses such text).
+    def _replace_known_name_forms(self, scope: str, text: str, exempt: re.Pattern | None,
+                                  *, learn: bool = True) -> str:
+        """A known person's full name in another case form, in text the detector misses.
 
-        A window is exactly as many adjacent words as a known record has (one fewer
-        when the record has a patronymic), separated by plain spaces only. It is that
-        person when it fits exactly one record under the vault's rule and at least one
-        of its words has no ordinary, non-name reading; a phrase of ordinary words is
-        left to the detector. Existing tokens and site names are left alone. The
-        matched text is kept as a form of the token.
+        A window is exactly as many adjacent Cyrillic words as a known record has
+        (one fewer when the record has a patronymic), separated by plain spaces
+        only, not glued to an address (``. - + @ /`` and a word character), not
+        crossing a token, a site name or a regex finding, and not written with
+        every word capitalised (that is the detector's). At least one of its words
+        must have no ordinary, non-name reading. Then:
+
+        - it fits exactly one record under the vault's rule: that person's token;
+        - it fits several records, or its words fit a record the plain-nominative
+          rule refuses: a token of its own (it is a person either way);
+        - it fits no record: it stays text.
+
+        The matched text is kept as a form. With *learn* False (a speculative
+        pass) nothing is written: only windows of a known person are replaced.
         """
         index = self._name_index(scope)
         if not index.window_lengths:
@@ -171,12 +189,16 @@ class PIIVirtualizer:
             _warn_no_morph()
             return text
         read_known = partial(self._vault.known_values, scope)
-        blocked = sorted([match.span() for match, _ in _protected_refs(text, read_known)]
-                         + _exempt_spans(text, exempt))
+        blocked = _merged_spans([match.span() for match, _ in _protected_refs(text, read_known)]
+                                + _exempt_spans(text, exempt))
         runs: list[list[re.Match]] = []
         previous = None
+        j = 0
         for word in _NAME_WORD_RE.finditer(text):
-            if any(word.start() < right and left < word.end() for left, right in blocked):
+            # Both lists are sorted: one pointer, no rescan.
+            while j < len(blocked) and blocked[j][1] <= word.start():
+                j += 1
+            if j < len(blocked) and blocked[j][0] < word.end():
                 previous = None
                 continue
             if previous is not None and _SPACES_RE.fullmatch(text, previous.end(), word.start()):
@@ -185,25 +207,42 @@ class PIIVirtualizer:
                 runs.append([word])
             previous = word
         lengths = sorted(index.window_lengths, reverse=True)
-        found: list[tuple[int, int, str]] = []
+        found: list[tuple[int, int, str | None, tuple]] = []
         for run in runs:
             i = 0
             while i < len(run):
                 for n in lengths:
-                    if i + n <= len(run):
-                        token = index.window_token(text, run[i:i + n], morph)
-                        if token is not None:
-                            found.append((run[i].start(), run[i + n - 1].end(), token))
-                            i += n
-                            break
+                    if i + n > len(run):
+                        continue
+                    left, right = run[i].start(), run[i + n - 1].end()
+                    if _glued(text, left, right):
+                        continue
+                    match = index.window_match(text, run[i:i + n], morph)
+                    if match is not None:
+                        found.append((left, right, *match))
+                        i += n
+                        break
                 else:
                     i += 1
         if not found:
             return text
+        findings = [(f.start, f.end) for f in detect_pii(text, excluded_categories=self._excluded_categories,
+                                                         config=self._config)]
+        found = [f for f in found if not any(f[0] < end and start < f[1] for start, end in findings)]
+        if not learn:
+            found = [f for f in found if f[2] is not None]
+        if not found:
+            return text
         parts, pos = [], 0
-        with self._vault.batch():
-            for start, end, token in found:
-                self._vault.add_form(scope, token, text[start:end], source="anonymize-known")
+        with ExitStack() as stack:
+            if learn:
+                stack.enter_context(self._vault.batch())
+            for start, end, token, refused in found:
+                raw = text[start:end]
+                if learn and token is not None:
+                    self._vault.add_form(scope, token, raw, source="anonymize-known")
+                elif token is None:
+                    token = self._name_token(scope, raw, set(refused))
                 parts += [text[pos:start], token]
                 pos = end
         parts.append(text[pos:])
@@ -222,8 +261,38 @@ class PIIVirtualizer:
 
     def _anonymize_text(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
                         predicted: dict[str, list] | None = None) -> str:
+        return self._anonymize_many(session_scope_key, [text], exempt, predicted)[0]
+
+    def _anonymize_many(self, scope: str, texts: list[str], exempt: re.Pattern | None,
+                        predicted: dict[str, list] | None = None) -> list[str]:
+        """Anonymize the texts of one message or tool result together.
+
+        Each text goes through the known-value pass, the regex layer and the
+        second pass on its own; the names all the texts hold are then decided
+        together, so a token two people in the result both fit is contested
+        across the whole result, whatever its shape or order. A last known-value
+        pass catches, in every text, a name decided in another one.
+        """
+        staged = [self._stage_text(scope, text, exempt, predicted) for text in texts]
+        raws = [text[start:end] for text, spans in staged
+                for start, end, placeholder, _ in spans if placeholder == "[PERSON_NAME]"]
+        if not any(spans for _, spans in staged):
+            return [text for text, _ in staged]
+        # Inference above runs outside the vault lock; the token writes share
+        # one transaction of their own.
+        with self._vault.batch():
+            names = self._name_tokens(scope, raws)
+            out = [self._substitute(scope, text, spans, names) for text, spans in staged]
+        if names:
+            out = [self._replace_known_values(scope, text, exempt) if text else text for text in out]
+        return out
+
+    def _stage_text(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
+                    predicted: dict[str, list] | None) -> tuple[str, list]:
+        """One text through every pass but the name decisions: the text, and the
+        second pass's spans in it (names undecided)."""
         if not text:
-            return text
+            return text, []
 
         text = _normalize_input(text)
         # Values this session already holds become their tokens first, so a
@@ -252,16 +321,16 @@ class PIIVirtualizer:
 
         # Second pass on the regex-tokenized text. A failure propagates: a
         # turn the configured detector did not cover is never returned.
-        if self._second_pass is not None:
-            if predicted is not None and result in predicted:
-                opf_findings = predicted[result]
-            else:
-                with time_detector(f"second_pass_{type(self._second_pass).__name__}"):
-                    opf_findings = self._second_pass.detect(result) or []
-                if predicted is not None:
-                    predicted[result] = opf_findings
-            result = self._apply_second_pass(session_scope_key, result, exempt, opf_findings)
-        return result
+        if self._second_pass is None:
+            return result, []
+        if predicted is not None and result in predicted:
+            opf_findings = predicted[result]
+        else:
+            with time_detector(f"second_pass_{type(self._second_pass).__name__}"):
+                opf_findings = self._second_pass.detect(result) or []
+            if predicted is not None:
+                predicted[result] = opf_findings
+        return result, self._second_pass_spans(session_scope_key, result, exempt, opf_findings)
 
     def _expand_known_shorthand(self, scope: str, text: str) -> str:
         read_known = partial(self._vault.known_values, scope)
@@ -285,11 +354,11 @@ class PIIVirtualizer:
                   for start, end in _outside_tokens(finding.start, finding.end, ref_spans))
         return _merge_findings(sorted(pieces, key=lambda finding: (finding.start, finding.end)))
 
-    def _apply_second_pass(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
-                           opf_findings: list) -> str:
-        """Substitute second-pass findings over the exact input they describe."""
+    def _second_pass_spans(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
+                           opf_findings: list) -> list:
+        """The second pass's findings as (start, end, placeholder, lemma) spans of *text*."""
         if not opf_findings:
-            return text
+            return []
 
         # Pre-compute the set of existing ref-token spans in the text.
         # The second-pass detector's training includes these as hard
@@ -330,26 +399,19 @@ class PIIVirtualizer:
             if start < end:
                 # The detector's lemma describes its original span, never a clipped phone.
                 spans.append((start, end, finding.placeholder, finding.lemma if start == finding.start else None))
-        # Inference above runs outside the vault lock; the token writes share
-        # one transaction of their own.
+        return spans
+
+    def _substitute(self, scope: str, text: str, spans: list, names: dict[str, str]) -> str:
+        """Put the tokens in: names as decided, every other span through the vault."""
         result = text
-        with self._vault.batch():
-            names = self._name_tokens(
-                session_scope_key, [text[start:end] for start, end, placeholder, _ in spans
-                                    if placeholder == "[PERSON_NAME]"])
-            for start, end, placeholder, lemma in sorted(spans, key=lambda s: (s[0], s[1]), reverse=True):
-                raw = text[start:end]
-                if placeholder == "[PERSON_NAME]":
-                    ref_token = names[raw]
-                else:
-                    ref_token = self._vault.get_or_create_token(
-                        session_scope_key,
-                        placeholder,
-                        raw,
-                        source="anonymize-opf",
-                        normalization_key=lemma,
-                    )
-                result = result[:start] + ref_token + result[end:]
+        for start, end, placeholder, lemma in sorted(spans, key=lambda s: (s[0], s[1]), reverse=True):
+            raw = text[start:end]
+            if placeholder == "[PERSON_NAME]":
+                ref_token = names[raw]
+            else:
+                ref_token = self._vault.get_or_create_token(
+                    scope, placeholder, raw, source="anonymize-opf", normalization_key=lemma)
+            result = result[:start] + ref_token + result[end:]
         return result
 
     def _name_index(self, scope: str) -> _NameIndex:
@@ -363,7 +425,7 @@ class PIIVirtualizer:
         return index
 
     def _name_tokens(self, scope: str, raws: list[str]) -> dict[str, str]:
-        """The token of each name found in one text, decided the same in any order.
+        """The token of each name found in one text or tool result, decided the same in any order.
 
         A known token that two different people in this text both fit is
         contested: neither joins it, so a typed «Ивану Сидорову» is never handed
@@ -430,7 +492,8 @@ class PIIVirtualizer:
             # and change a later leaf. A changed detector input is read afresh.
             candidates = dict.fromkeys(
                 self._expand_known_shorthand(
-                    session_scope_key, self._replace_known_values(session_scope_key, _normalize_input(text), exempt)
+                    session_scope_key,
+                    self._replace_known_values(session_scope_key, _normalize_input(text), exempt, learn=False),
                 )
                 for text in extract_strings(payload) if text)
             # The second pass only sees input the regex pass has covered.
@@ -445,7 +508,19 @@ class PIIVirtualizer:
                     # A speculative input can differ from what the ordered
                     # pass will see. Retry actual inputs without logging text.
                     logger.warning("PII detector batch failed (%s); retrying actual inputs", type(exc).__name__)
-        return self._walk(payload, lambda text: self._anonymize_text(session_scope_key, text, exempt, predicted))
+        return self._map_together(self._walk, payload, session_scope_key, exempt, predicted)
+
+    def _map_together(self, mapper, payload: Any, scope: str, exempt: re.Pattern | None,
+                      predicted: dict[str, list] | None = None) -> Any:
+        """Every text of *payload*, decided together (see ``_anonymize_many``).
+
+        The mapper runs twice in the same order: once to collect the texts, once
+        to put the results back.
+        """
+        texts: list[str] = []
+        mapper(payload, lambda text: texts.append(text) or text)
+        results = iter(self._anonymize_many(scope, texts, exempt, predicted))
+        return mapper(payload, lambda _text: next(results))
 
     # ------------------------------------------------------------------
     # Rehydrate (ref tokens → raw PII)
@@ -481,7 +556,7 @@ class PIIVirtualizer:
     def anonymize_content(self, session_scope_key: str, content: Any) -> Any:
         mapper = self._map_text or self._walk
         exempt = _exempt_pattern(self._exempt_values)
-        return mapper(content, lambda text: self._anonymize_text(session_scope_key, text, exempt))
+        return self._map_together(mapper, content, session_scope_key, exempt)
 
     def rehydrate_content(self, session_scope_key: str, content: Any) -> Any:
         mapper = self._map_text or self._walk
@@ -640,27 +715,44 @@ class _NameIndex:
         return any(all(self.fits(record, token) for record in self.records[other])
                    for other in near if other in self.records)
 
-    def window_token(self, text: str, window: list[re.Match], morph) -> str | None:
-        """The one known record a window of lowercase or capital words names, or None."""
+    def window_match(self, text: str, window: list[re.Match], morph) -> tuple[str | None, tuple] | None:
+        """What a window of words names: ``(token, ())`` for the one known record it
+        fits; ``(None, records)`` for a person of its own, when it fits several
+        records or its words fit records the plain-nominative rule refuses; None
+        when it is not a known person's name."""
         written = [word.group() for word in window]
-        if not (all(w.islower() for w in written) or all(w.isupper() for w in written)):
-            return None  # mixed case stays with the detector
+        if all(w.istitle() for w in written):
+            return None  # every word capitalised: the detector's text
+        if not all(_CYRILLIC_RE.search(w) and not _LATIN_LETTER_RE.search(w) for w in written):
+            return None  # an ordinary-reading test means nothing outside Russian
         if not all(_fold(w)[:3] in self.prefixes for w in written):
             return None
         words = name_forms(text[window[0].start():window[-1].end()], _cache=self.words)
         if len(words) != len(window) or all(self._has_ordinary_reading(w, morph) for w in written):
             return None
-        found = [token for token in self._near(words) if token in self.window_tokens and self.fits(words, token)]
-        return found[0] if len(found) == 1 else None
+        near = [token for token in self._near(words) if token in self.window_tokens]
+        loose = [token for token in near if all(same_by_forms(words, record) for record in self.records[token])]
+        if not loose:
+            return None
+        strict = [token for token in loose if self.fits(words, token)]
+        if len(strict) == 1:
+            return strict[0], ()
+        return None, tuple(loose)
 
     def _has_ordinary_reading(self, word: str, morph) -> bool:
         folded = _fold(word)
         known = self._ordinary.get(folded)
         if known is None:
+            parses = morph.parse(folded)
+            # Most -ов/-ин surnames also read as possessive adjectives («ильину») or
+            # as a town («иванову», «михайлова»): beside a surname reading, neither
+            # is an ordinary word.
+            surname = any("Surn" in parsed.tag.grammemes for parsed in parses)
             known = self._ordinary[folded] = any(
                 parsed.is_known and parsed.tag.POS is not None
                 and not parsed.tag.grammemes & {"Name", "Surn", "Patr"}
-                for parsed in morph.parse(folded))
+                and not (surname and parsed.tag.grammemes & {"Poss", "Geox"})
+                for parsed in parses)
         return known
 
     def candidates(self, words: tuple[NameWord, ...]) -> list[str]:
@@ -687,6 +779,28 @@ _INITIAL_DOT_RE = re.compile(r"\.[ \u00a0]*")
 _COMMA_RE = re.compile(r"[ \u00a0]*,[ \u00a0]*")
 _LATIN_CELL_RE = re.compile(r"[|;\t\r\n]")
 _CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
+_LATIN_LETTER_RE = re.compile(r"[A-Za-z\u00c0-\u024f]")
+_GLUE = ".-+@/"
+
+
+def _glued(text: str, start: int, end: int) -> bool:
+    """A window glued to an address or a longer token by ``. - + @ /`` and a word character,
+    as the known-value matcher's own boundaries refuse."""
+    before = text[start - 1] if start > 0 else ""
+    after = text[end] if end < len(text) else ""
+    return bool((before and before in _GLUE and start > 1 and (text[start - 2].isalnum() or text[start - 2] == "_"))
+                or (after and after in _GLUE and end + 1 < len(text)
+                    and (text[end + 1].isalnum() or text[end + 1] == "_")))
+
+
+def _merged_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def _case_form_prefixes(words: tuple[NameWord, ...]) -> set[str]:
@@ -859,7 +973,16 @@ def _long_enough(significant: str) -> bool:
     return len(significant) >= _KNOWN_MIN_CHARS
 
 
-def _trie_pattern(values: Iterable[str]) -> str:
+def _name_text_key(value: str) -> str:
+    """A full name's key in the known-value pass: lowercase, each run of plain spaces one space."""
+    return _SPACES_RE.sub(" ", value.strip().lower())
+
+
+def _name_char(char: str) -> str:
+    return "[ \u00a0]+" if char == " " else re.escape(char)
+
+
+def _trie_pattern(values: Iterable[str], separator: str = _KNOWN_SEPARATOR, char=re.escape) -> str:
     """A regex matching any of *values*, separators allowed between characters.
 
     Built as a trie so a position fails after one character test instead of
@@ -869,23 +992,23 @@ def _trie_pattern(values: Iterable[str]) -> str:
     root: dict = {}
     for value in values:
         node = root
-        for char in value:
-            node = node.setdefault(char, {})
+        for letter in value:
+            node = node.setdefault(letter, {})
         node[""] = {}
 
     def emit(node: dict) -> str:
         branches = []
-        for char in sorted(k for k in node if k):
-            child = node[char]
-            branch = re.escape(char)
+        for key in sorted(k for k in node if k):
+            child = node[key]
+            branch = char(key)
             # A run of single-child nodes is one flat sequence, so nesting
             # grows only where values diverge.
             while len(child) == 1 and "" not in child:
-                (char,) = child
-                branch += _KNOWN_SEPARATOR + re.escape(char)
-                child = child[char]
+                (key,) = child
+                branch += separator + char(key)
+                child = child[key]
             if len(child) > ("" in child):
-                rest = f"{_KNOWN_SEPARATOR}(?:{emit(child)})"
+                rest = f"{separator}(?:{emit(child)})"
                 branch += f"(?:{rest})?" if "" in child else rest
             branches.append(branch)
         return "|".join(branches)
@@ -921,8 +1044,9 @@ class _KnownValueMatcher:
             if "@" in significant or any(c.isdigit() for c in significant):
                 folded.setdefault(_normalize_value(raw), value.ref_token)
             elif value.pii_type == "[PERSON_NAME]" and len(_NAME_WORD_RE.findall(raw)) >= 2:
-                # A full name in any letter case: «ИВАНОВ ИВАН», «иванов иван».
-                names.setdefault(_normalize_value(raw), value.ref_token)
+                # A full name in any letter case: «ИВАНОВ ИВАН», «иванов иван». Its words
+                # stay joined by plain spaces only: a name never spans a cell or a line.
+                names.setdefault(_name_text_key(raw), value.ref_token)
             else:
                 # One word keeps its case: a lowercase common word that is also a
                 # first name never becomes a person.
@@ -932,7 +1056,7 @@ class _KnownValueMatcher:
         union = "|".join(
             ([f"(?i:{_trie_pattern(folded)})"] if folded else [])
             + ([_trie_pattern(exact)] if exact else [])
-            + ([f"(?i:{_trie_pattern(names)})"] if names else [])
+            + ([f"(?i:{_trie_pattern(names, separator='', char=_name_char)})"] if names else [])
         )
         # Compiled outside re's module cache: that cache is process-wide, would
         # keep up to 512 of these large patterns, and with them the session's
@@ -954,8 +1078,8 @@ class _KnownValueMatcher:
             if _inside_exemption(start, end, exempt):
                 continue
             span = match.group()
-            token = (self._folded.get(_normalize_value(span)) or self._exact.get(_significant(span))
-                     or self._names.get(_normalize_value(span)))
+            token = (self._names.get(_name_text_key(span)) or self._folded.get(_normalize_value(span))
+                     or self._exact.get(_significant(span)))
             if token is None:
                 continue
             parts.append(text[pos:start])

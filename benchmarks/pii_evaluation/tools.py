@@ -383,7 +383,13 @@ def _name_matcher() -> Callable[[str, str], bool]:
         from traciora_pii import same_name
     except ImportError:
         return lambda typed, listed: " ".join(typed.casefold().split()) == " ".join(listed.casefold().split())
-    return lambda typed, listed: same_name(typed, listed, partial=True)
+    try:
+        from traciora_pii import typed_name
+    except ImportError:  # 043797b had same_name without typed_name
+        return lambda typed, listed: same_name(typed, listed, partial=True)
+    parsed: dict[str, object] = {}  # one lookup's typed name, parsed once over the list
+    return lambda typed, listed: same_name(parsed.setdefault(typed, typed_name(typed)) if typed not in parsed
+                                           else parsed[typed], listed, partial=True)
 
 
 def find_in_directory(list_id: str, name: str) -> str:

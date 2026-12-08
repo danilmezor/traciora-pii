@@ -75,17 +75,125 @@ def test_a_phrase_of_ordinary_words_in_the_form_of_a_known_person_is_left_alone(
     assert _plain(vault).anonymize_text("s", text) == text
 
 
-def test_a_mixed_case_window_is_left_to_the_detector(vault):
+def test_a_fully_title_cased_window_is_left_to_the_detector(vault):
     _record(vault, "Мельник Остап")
-    text = "передай Остапу мельнику"
+    text = "передай Остапу Мельнику"
     assert _plain(vault).anonymize_text("s", text) == text
 
 
-def test_a_window_that_fits_two_known_people_is_left_alone(vault):
-    _record(vault, "Полозов Иван Глебович")
-    _record(vault, "Полозов Иван Ренатович")
-    text = "передай ивану полозову ключи"
+@pytest.mark.parametrize("written", ["Остапу мельнику дай ключи", "ОСТАПУ мельнику дай ключи", "остапу Мельнику дай ключи"])
+def test_a_window_that_is_not_fully_title_cased_is_caught(vault, written):
+    token = _record(vault, "Мельник Остап")
+    out = _plain(vault).anonymize_text("s", written)
+    assert out == f"{token} дай ключи"
+
+
+def test_a_window_that_fits_two_known_namesakes_gets_a_token_of_its_own(vault):
+    one = _record(vault, "Полозов Иван Глебович")
+    two = _record(vault, "Полозов Иван Ренатович")
+    out = _plain(vault).anonymize_text("s", "передай ивану полозову ключи")
+    (token,) = _tokens(out)
+    assert out == f"передай {token} ключи" and token not in (one, two)
+
+
+def test_an_ambiguous_dative_with_a_man_and_a_woman_known_gets_a_token_of_its_own(vault):
+    man = _record(vault, "Александр Кожемякин")
+    woman = _record(vault, "Александра Кожемякина")
+    out = _plain(vault).anonymize_text("s", "передай кожемякину александру ключи")
+    (token,) = _tokens(out)
+    assert token not in (man, woman)
+
+
+@pytest.mark.parametrize(("record", "written"), [
+    ("Александр Иванов", "смены александра иванова"),   # reads as her name: not his
+    ("Пётр Фёдоров", "смены петра фёдорова"),
+    ("Анна Шевченко", "передай анне шевченко"),          # a dative first name that reads as a nominative
+])
+def test_a_window_the_nominative_rule_refuses_gets_a_token_of_its_own(vault, record, written):
+    known = _record(vault, record)
+    out = _plain(vault).anonymize_text("s", written)
+    tokens = _tokens(out)
+    assert len(tokens) == 1 and tokens[0] != known
+
+
+def test_a_surname_with_a_possessive_adjective_reading_still_counts_as_a_name(vault):
+    # «ильину» is a surname and a possessive adjective; «льву» is an ordinary word.
+    token = _record(vault, "Лев Ильин")
+    assert _plain(vault).anonymize_text("s", "передай льву ильину") == f"передай {token}"
+
+
+def test_a_surname_that_is_also_a_town_still_counts_as_a_name(vault):
+    # «иванову» is a surname and the town Иваново; «роману» is an ordinary word (a novel).
+    token = _record(vault, "Роман Иванов")
+    assert _plain(vault).anonymize_text("s", "передай роману иванову") == f"передай {token}"
+
+
+@pytest.mark.parametrize(("record", "text"), [
+    ("Толстой Лев", "лев толстой рычал"),
+    ("Толстой Лев", "дай льву толстому мяса"),
+    ("Роза Белая", "белая роза завяла"),
+])
+def test_phrases_of_ordinary_words_stay_text_after_the_possessive_rule(vault, record, text):
+    _record(vault, record)
     assert _plain(vault).anonymize_text("s", text) == text
+
+
+@pytest.mark.parametrize("text", ["пиши глебу тюльпанову@mail.ru", "ivan petrov@mail.ru",
+                                  "https://сайт.рф/глебу тюльпанову", "почта: глебу.тюльпанову есть"])
+def test_a_window_glued_to_an_address_is_left_alone_and_restores_exactly(vault, text):
+    _record(vault, "Глеб Тюльпанов")
+    _record(vault, "Ivan Petrov")
+    plain = _plain(vault)
+    out = plain.anonymize_text("s", text)
+    assert plain.rehydrate_text("s", out) == text
+    assert not [t for t in _tokens(out) if t.startswith("person_name")]
+
+
+@pytest.mark.parametrize("text", ["the river hill rose", "smith will call", "wood mark here", "hill rose up"])
+def test_rule_2_leaves_latin_words_alone(vault, text):
+    for name in ("Rose Hill", "Will Smith", "Mark Wood"):
+        _record(vault, name)
+    assert _plain(vault).anonymize_text("s", text) == text
+
+
+def test_rule_1_still_catches_a_latin_name_in_its_own_order(vault):
+    token = _record(vault, "Rose Hill")
+    assert _plain(vault).anonymize_text("s", "ask rose hill") == f"ask {token}"
+
+
+@pytest.mark.parametrize("text", ["глеб\tтюльпанов", "глеб\nтюльпанов", "глеб\r\nтюльпанов", "глеб-тюльпанов",
+                                  "Глеб\tТюльпанов", "ГЛЕБ | ТЮЛЬПАНОВ"])
+def test_rule_1_does_not_join_a_name_across_a_cell_line_or_hyphen(vault, text):
+    _record(vault, "Глеб Тюльпанов")
+    assert _plain(vault).anonymize_text("s", text) == text
+
+
+@pytest.mark.parametrize(("record", "text"), [("Глеб Тюльпанов", "Глеб  Тюльпанов"), ("Глеб Тюльпанов", "глеб\u00a0тюльпанов"),
+                                              ("Анна-Мария Петрова", "анна-мария петрова")])
+def test_rule_1_joins_plain_spaces_and_a_hyphen_the_record_has(vault, record, text):
+    token = _record(vault, record)
+    assert _plain(vault).anonymize_text("s", f"про {text}") == f"про {token}"
+
+
+def test_a_long_result_full_of_tokens_stays_fast(vault):
+    names = [f"{s} {f}" for s in ["Полозов", "Сазонов", "Тюлькин", "Бортников", "Лаптев", "Кожемякин", "Гусятников",
+                                  "Соболев", "Пестряков", "Тюльпанов", "Колокольцев", "Дерюгин", "Лазарев",
+                                  "Кондратьев", "Сыромятников", "Брыкалов", "Зюзюкин", "Самойлов", "Ветлугин",
+                                  "Чаусов", "Ермолин", "Голубев", "Щеглов", "Дроздов", "Сорокин", "Грачёв",
+                                  "Снегирёв", "Чижов", "Воронцов", "Филинов", "Кречетов", "Соколов", "Шелудяков",
+                                  "Ширяев", "Мухаметзянов", "Карасёв", "Журавлёв", "Островский", "Рябинин", "Кукушкин"]
+             for f in ["Глеб", "Остап", "Елисей", "Савелий", "Тимофей", "Ренат", "Игнат", "Марат", "Лев", "Зиновий",
+                       "Артемий", "Пётр", "Фома", "Яков", "Демид", "Мирон", "Прохор", "Ефим", "Тарас", "Влас",
+                       "Кузьма", "Ипполит", "Аким", "Герман", "Родион"]]
+    for name in names:
+        _record(vault, name)
+    text = "\n".join(f"{name} — смена, кухня; передать ключи завтра утром" for name in names * 6)
+    started = time.perf_counter()
+    out = _plain(vault).anonymize_text("s", text)
+    elapsed = time.perf_counter() - started
+    assert len(_tokens(out)) == 6000
+    assert elapsed < 4, elapsed
+
 
 
 def test_a_window_touching_a_token_or_a_site_name_is_left_alone(vault):
@@ -107,9 +215,10 @@ def test_a_known_first_name_alone_in_lowercase_prose_is_left_alone(vault):
 
 
 def test_a_genitive_that_reads_as_a_womans_nominative_is_not_the_man(vault):
-    _record(vault, "Лаптев Евгений")
-    text = "смены евгения лаптева нет"
-    assert _plain(vault).anonymize_text("s", text) == text
+    man = _record(vault, "Лаптев Евгений")
+    out = _plain(vault).anonymize_text("s", "смены евгения лаптева нет")
+    (token,) = _tokens(out)  # a person either way: a token of its own, never his
+    assert token != man and out == f"смены {token} нет"
 
 
 def test_known_false_alarm_a_street_named_after_someone_on_the_list(vault):
