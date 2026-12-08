@@ -17,16 +17,15 @@ class LLMFinding:
     """A single name or address span emitted by the LLM.
 
     ``start`` and ``end`` are character offsets into the text the
-    detector was called with. ``lemma`` is the canonical form to be
-    handed to ``PIIVaultStore.get_or_create_token`` as the value
-    argument, so that referring expressions across turns collapse to
-    the same vault token.
+    detector was called with. ``lemma`` is the canonical form handed to
+    ``PIIVaultStore.get_or_create_token`` as the identity key of an
+    address. A person's name is keyed by ``same_name`` instead.
     """
     detector: str            # "llm" or "opf"
     start: int
     end: int
     placeholder: str         # "[PERSON_NAME]" | "[STREET_ADDRESS]"
-    lemma: str               # canonical form for vault keying
+    lemma: str               # canonical form for vault keying (addresses; names use same_name)
 
 
 # Mapping from the LM's "type" field to the production placeholder syntax.
@@ -107,6 +106,210 @@ def _normalize_person_lemma(span_text: str, lm_lemma: str) -> str:
     else:
         parts = words
     return " ".join(parts).lower()
+
+
+# ======================================================================
+# Name identity: one person, whatever form the name is typed in
+# ======================================================================
+
+# Words are split on spaces and commas; a trailing dot (an initial) is dropped.
+_NAME_WORD_SPLIT = re.compile(r"[\s,]+")
+_POSSESSIVE_WORD_RE = re.compile(r"['’]s$", re.IGNORECASE)
+# Russian patronymic endings, for when pymorphy3 is absent.
+_PATRONYMIC_RE = re.compile(r"(?:ович|евич|ьич|овн|евн|ичн)[а-я]{0,3}$")
+# The board's gate for directory mode: lowercase Russian words, a hyphen inside a word.
+_RUSSIAN_WORD_RE = re.compile(r"\b[а-яё]+(?:-[а-яё]+)*\b")
+_GENDERS = frozenset({"masc", "femn"})
+_morph_warned = False
+
+
+def _fold(word: str) -> str:
+    return word.casefold().replace("ё", "е")
+
+
+@dataclass(frozen=True)
+class NameWord:
+    """One word of a name, with every nominative form it can stand for.
+
+    ``forms`` holds the word case-folded with ё read as е and, for each
+    pymorphy3 parse that is a singular noun or full adjective, that parse
+    inflected to the nominative, keeping its gender. A plural reading is never
+    turned into a singular one, and a short adjective, which has no case, is no
+    reading. A word with ё is read in its е spelling too. ``nominative`` says the word as typed can already be a nominative
+    (``gender`` is that reading's, when it has exactly one); a word with no
+    singular noun or adjective parse counts as nominative of unknown gender, as
+    rare surnames that pymorphy3 reads only as plurals and Latin words do.
+    """
+
+    folded: str
+    forms: frozenset
+    nominative: bool
+    gender: str | None
+    patronymic: bool
+
+
+def _warn_no_morph() -> None:
+    global _morph_warned
+    if not _morph_warned:
+        _morph_warned = True
+        logger.warning("pymorphy3 is not installed: names are matched by letter case, ё and word order only")
+
+
+def _name_word(word: str) -> NameWord:
+    folded = _fold(word)
+    cyrillic = bool(_CYRILLIC_RE.search(word))
+    morph = _get_morph() if cyrillic else None
+    if morph is None:
+        if cyrillic:
+            _warn_no_morph()
+        return NameWord(folded, frozenset({folded}), True, None, bool(_PATRONYMIC_RE.search(folded)))
+    forms = {folded}
+    singular = nominative = patronymic = False
+    nominative_genders: set[str] = set()
+    # ё is often typed as е, and pymorphy3 knows some surnames only in one spelling
+    # («Карасёва» reads as a short adjective, «Карасева» as a surname): read both.
+    spellings = [word] + ([word.replace("\u0451", "\u0435").replace("\u0401", "\u0415")]
+                          if "\u0451" in word.casefold() else [])
+    for parsed in (p for spelling in spellings for p in morph.parse(spelling)):
+        grammemes = parsed.tag.grammemes
+        if "Patr" in grammemes:
+            patronymic = True
+        if parsed.tag.POS not in ("NOUN", "ADJF") or "sing" not in grammemes:
+            continue
+        singular = True
+        gender = grammemes & _GENDERS
+        if "nomn" in grammemes:
+            nominative = True
+            nominative_genders |= gender
+        inflected = parsed.inflect({"nomn", "sing"} | gender)
+        if inflected is not None:
+            forms.add(_fold(inflected.word))
+    if not singular:
+        nominative = True
+    gender = next(iter(nominative_genders)) if len(nominative_genders) == 1 else None
+    return NameWord(folded, frozenset(forms), nominative, gender, patronymic)
+
+
+def name_forms(text: str, *, _cache: dict | None = None) -> tuple[NameWord, ...]:
+    """One :class:`NameWord` per word of *text*, in the order typed.
+
+    English titles (Dr, Mrs, ...) and a possessive are dropped, words are split
+    on spaces and commas, and a trailing dot is dropped. ``_cache`` lets a
+    caller that owns a session's names reuse parsed words; nothing is cached
+    process-wide, so no raw name outlives its session here.
+    """
+    text = _TITLE_RE.sub("", (text or "").strip())
+    words = []
+    for raw in _NAME_WORD_SPLIT.split(text):
+        raw = _POSSESSIVE_WORD_RE.sub("", raw).rstrip(".")
+        if not raw:
+            continue
+        if _cache is None:
+            words.append(_name_word(raw))
+            continue
+        word = _cache.get(raw)
+        if word is None:
+            word = _cache[raw] = _name_word(raw)
+        words.append(word)
+    return tuple(words)
+
+
+def name_reads_nominative(words: tuple[NameWord, ...]) -> bool:
+    """A name reads as a plain nominative when every word of it does."""
+    return bool(words) and all(word.nominative for word in words)
+
+
+def name_key(words: tuple[NameWord, ...]) -> str:
+    """A name's exact identity key: its folded words, sorted, so any word order gives one key."""
+    return "|".join(sorted(word.folded for word in words))
+
+
+def _pair_all(left: list, right: list, fits) -> bool:
+    """Every item of *left* pairs with a distinct item of *right* for which ``fits(item, other)``."""
+    if len(left) > len(right):
+        return False
+    owner: dict[int, int] = {}
+
+    def place(i: int, seen: set[int]) -> bool:
+        # Move an earlier ambiguous pairing when its partner is needed here.
+        for j, other in enumerate(right):
+            if j in seen or not fits(left[i], other):
+                continue
+            seen.add(j)
+            if j not in owner or place(owner[j], seen):
+                owner[j] = i
+                return True
+        return False
+
+    return all(place(i, set()) for i in range(len(left)))
+
+
+def _set_aside_patronymic(a: tuple[NameWord, ...], b: tuple[NameWord, ...]):
+    """Drop a patronymic present on one side only, while both names keep two words or more.
+
+    The floor keeps a first name and patronymic («Иван Петрович») from joining
+    a lone first name: a lone word never joins a full name.
+    """
+    in_a = [w for w in a if w.patronymic]
+    in_b = [w for w in b if w.patronymic]
+    if len(in_a) == 1 and not in_b and len(a) - 1 >= 2 and len(b) >= 2:
+        return tuple(w for w in a if not w.patronymic), b
+    if len(in_b) == 1 and not in_a and len(b) - 1 >= 2 and len(a) >= 2:
+        return a, tuple(w for w in b if not w.patronymic)
+    return a, b
+
+
+def _same_full(a: tuple[NameWord, ...], b: tuple[NameWord, ...]) -> bool:
+    a, b = _set_aside_patronymic(a, b)
+    if len(a) != len(b):
+        return False
+    a_nominative, b_nominative = name_reads_nominative(a), name_reads_nominative(b)
+    if a_nominative and b_nominative:
+        return sorted(w.folded for w in a) == sorted(w.folded for w in b)
+    # A name that reads as a plain nominative stands only for itself.
+    left = [frozenset({w.folded}) if a_nominative else w.forms for w in a]
+    right = [frozenset({w.folded}) if b_nominative else w.forms for w in b]
+    return _pair_all(left, right, lambda x, y: not x.isdisjoint(y))
+
+
+def _same_in_directory(typed: str, listed: str) -> bool:
+    """The board's directory rule: each typed word's forms hold a distinct word of the listed name."""
+    words = " ".join(str(typed or "").casefold().split()).replace(",", " ").split()
+    if not words or not all(_RUSSIAN_WORD_RE.fullmatch(word) for word in words):
+        return False
+    shown = _RUSSIAN_WORD_RE.findall(" ".join(str(listed or "").casefold().split()).replace("ё", "е"))
+    if len(shown) < len(words):
+        return False
+    options = [_name_word(word).forms for word in words]
+    return _pair_all(options, shown, lambda forms, word: word in forms)
+
+
+def same_name(a, b, *, partial: bool = False) -> bool:
+    """Whether two written names stand for the same person.
+
+    Default, the vault's rule: a patronymic present on one side only is set
+    aside; then every word of one name pairs with a distinct word of the other
+    whose forms intersect, in any order. A name that reads as a plain
+    nominative stands only for itself and is compared by its own folded words,
+    so «Александра Иванова» never takes «Александром Ивановым», two different
+    nominatives are two people, and a lone word never joins a full name.
+
+    ``partial=True`` is the directory mode, for a caller that holds the whole
+    staff or customer list and sees whether one person fits or several: *a* is
+    what was typed and may have fewer words than *b*, the listed name; each
+    typed word's forms must contain a distinct listed word, and the nominative
+    rule is not applied. It answers False when *a* has a word that is not
+    Russian, so the caller keeps its own exact or containment match, as the
+    product's board does. Without pymorphy3 both modes compare letter case, ё
+    and word order only.
+    """
+    if partial:
+        return _same_in_directory(a, b)
+    words_a = a if isinstance(a, tuple) else name_forms(a)
+    words_b = b if isinstance(b, tuple) else name_forms(b)
+    if not words_a or not words_b:
+        return False
+    return _same_full(words_a, words_b)
 
 
 # ======================================================================

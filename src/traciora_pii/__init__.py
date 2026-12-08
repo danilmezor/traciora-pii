@@ -1,5 +1,6 @@
 """Public API for traciora_pii."""
 
+from ._detector_common import NameWord, name_forms, same_name
 from .pii import PIIDetector, PIIFinding, detect_pii, redact_pii_text, scrub
 from .pii_leak_guard import PIILeakError, assert_model_safe
 from .pii_tool_broker import make_pii_brokered_tool
@@ -22,6 +23,9 @@ __all__ = [
     "REF_TOKEN_PATTERN",
     "PIIVirtualizer",
     "StreamingRefRehydrator",
+    "NameWord",
+    "name_forms",
+    "same_name",
 ]
 
 from .runtime import traciora_config, get_shared_second_pass, prepare_second_pass

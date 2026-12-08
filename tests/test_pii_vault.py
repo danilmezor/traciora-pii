@@ -60,6 +60,50 @@ class TestDeterministicTokens:
         t2 = vault.get_or_create_token(session_key, "[PHONE]", "+79128565950")
         assert t1 == t2
 
+    @pytest.mark.parametrize("typed", [
+        "8 912 345-67-89", "+7 (912) 345-67-89", "9123456789", "89123456789", "+79123456789", "8.912.345.67.89",
+    ])
+    def test_a_russian_number_in_any_format_is_one_token(self, vault, session_key, typed):
+        vault.open_session(session_key)
+        record = vault.get_or_create_token(session_key, "[PHONE]", "+7 (912) 345-67-89")
+        assert vault.get_or_create_token(session_key, "[PHONE]", typed) == record
+        # A second-pass finding carries a lemma; the number is still keyed on its digits.
+        assert vault.get_or_create_token(session_key, "[PHONE]", typed, normalization_key=typed.lower()) == record
+        assert vault.resolve_token(session_key, record) == "+7 (912) 345-67-89"
+
+    def test_a_number_stored_under_the_old_key_is_reused(self, vault, session_key):
+        # Before the digit key a phone was keyed on its normalized text alone.
+        vault.open_session(session_key)
+        raw = "8 (912) 345-67-89"
+        vault._conn.execute(
+            "INSERT INTO token_map (session_scope_key, ref_token, pii_type, normalized_hash, value_ciphertext, "
+            "value_preview, first_seen_at, last_seen_at, source) VALUES (?, ?, ?, ?, ?, ?, '', '', 'test')",
+            (session_key, "phone_ref:ph_0000beef", "[PHONE]", vault._key_hash(session_key, raw),
+             vault._fernet.encrypt(raw.encode()), "8 (***89"),
+        )
+        vault._conn.commit()
+        assert vault.get_or_create_token(session_key, "[PHONE]", raw) == "phone_ref:ph_0000beef"
+
+    def test_two_numbers_stay_two_tokens(self, vault, session_key):
+        vault.open_session(session_key)
+        assert (vault.get_or_create_token(session_key, "[PHONE]", "8 912 345-67-89")
+                != vault.get_or_create_token(session_key, "[PHONE]", "8 912 345-67-80"))
+
+    @pytest.mark.parametrize(("value", "same_as_today"), [
+        ("+7 912 345-67-89 доб. 12", "+7 912 345 67 89 доб. 12"),
+        ("+7 912 345-67-89, 8 912 345-67-80", "+7 (912) 345-67-89, 8 (912) 345-67-80"),
+        ("+81 3 1234 5678", "+81 3-1234-5678"),
+    ])
+    def test_other_numbers_keep_todays_key(self, vault, session_key, value, same_as_today):
+        from traciora_pii.pii_vault import _phone_digits_key
+
+        assert _phone_digits_key(value) is None
+        vault.open_session(session_key)
+        token = vault.get_or_create_token(session_key, "[PHONE]", value)
+        assert vault.get_or_create_token(session_key, "[PHONE]", same_as_today) == token
+        # +81 is Japan: never the Russian number its digits would read as after an 8.
+        assert vault.get_or_create_token(session_key, "[PHONE]", "8 (131) 234-56-78") != token
+
     def test_different_values_give_different_tokens(self, vault, session_key):
         vault.open_session(session_key)
         t1 = vault.get_or_create_token(session_key, "[PHONE]", "+79128565950")

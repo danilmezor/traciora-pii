@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable, Iterator
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
+from ._detector_common import NameWord, name_forms, name_key, name_reads_nominative, same_name
 from ._latency import time_detector
 from .pii import _uuid_spans, _without_refs, PIIFinding, detect_pii
 from .pii_leak_guard import extract_strings
@@ -60,7 +61,9 @@ def _protected_refs(
             shorthand = {}
             for value in read_known().values:
                 short = value.ref_token.split(":", 1)[1]
-                shorthand[short] = None if short in shorthand else value.ref_token
+                # One token can hold several forms of a value; only two tokens make it ambiguous.
+                held = shorthand.get(short, value.ref_token)
+                shorthand[short] = value.ref_token if held == value.ref_token else None
         if token in shorthand:
             yield match, shorthand[token]
 
@@ -124,6 +127,9 @@ class PIIVirtualizer:
         self._known_matchers: weakref.WeakKeyDictionary[KnownValues, _KnownValueMatcher | None] = (
             weakref.WeakKeyDictionary()
         )
+        # Name index per cached vault session, held as weakly: it grows with the
+        # session's rows and dies when the vault drops or reloads the session.
+        self._name_indexes: weakref.WeakKeyDictionary[Any, _NameIndex] = weakref.WeakKeyDictionary()
 
     # ------------------------------------------------------------------
     # Anonymize (raw PII → ref tokens)
@@ -246,6 +252,11 @@ class PIIVirtualizer:
             if _inside_exemption(finding.start, finding.end, exempt_spans):
                 continue
             start, end = finding.start, finding.end
+            if finding.placeholder == "[PERSON_NAME]":
+                # One finding, one person: a name never spans a cell or a list.
+                spans.extend((left, right, finding.placeholder, None)
+                             for left, right in _cut_name(text, start, end))
+                continue
             if finding.placeholder == "[PHONE]":
                 for left, right in identifiers:
                     if right <= start:
@@ -264,15 +275,58 @@ class PIIVirtualizer:
         with self._vault.batch():
             for start, end, placeholder, lemma in sorted(spans, key=lambda s: (s[0], s[1]), reverse=True):
                 raw = text[start:end]
-                ref_token = self._vault.get_or_create_token(
-                    session_scope_key,
-                    placeholder,
-                    raw,
-                    source="anonymize-opf",
-                    normalization_key=lemma,
-                )
+                if placeholder == "[PERSON_NAME]":
+                    ref_token = self._name_token(session_scope_key, raw)
+                else:
+                    ref_token = self._vault.get_or_create_token(
+                        session_scope_key,
+                        placeholder,
+                        raw,
+                        source="anonymize-opf",
+                        normalization_key=lemma,
+                    )
                 result = result[:start] + ref_token + result[end:]
         return result
+
+    def _name_index(self, scope: str) -> _NameIndex:
+        known = self._vault.known_values(scope)
+        if known.anchor is None:
+            return _NameIndex()
+        index = self._name_indexes.get(known.anchor)
+        if index is None:
+            index = self._name_indexes[known.anchor] = _NameIndex()
+        index.extend(known)
+        return index
+
+    def _name_token(self, scope: str, raw: str) -> str:
+        """The token of a person's name, whatever form it is written in.
+
+        The exact key (folded words, any order) first; then the session's known
+        names through the matcher. One candidate: its token, and this form is
+        recorded under it. None or several: a new token. The token shows the
+        record's form once a plain nominative form has been seen.
+        """
+        index = self._name_index(scope)
+        words = name_forms(raw, _cache=index.words)
+        if not words:
+            return self._vault.get_or_create_token(scope, "[PERSON_NAME]", raw, source="anonymize-opf")
+        # The prefix keeps the key from ever equalling a lemma stored before it:
+        # a woman's old lemma can read as a man's sorted words.
+        key = "name:" + name_key(words)
+        token = self._vault.find_token(scope, "[PERSON_NAME]", key)
+        if token is None:
+            candidates = index.candidates(words)
+            if len(candidates) == 1:
+                token = candidates[0]
+        if token is None:
+            return self._vault.get_or_create_token(scope, "[PERSON_NAME]", raw, source="anonymize-opf",
+                                                   normalization_key=key)
+        show = False
+        if name_reads_nominative(words):
+            shown = self._vault.resolve_token(scope, token)
+            show = shown is not None and not name_reads_nominative(name_forms(shown, _cache=index.words))
+        self._vault.add_form(scope, token, raw, show=show, source="anonymize-opf")
+        return token
 
     def anonymize_structured(self, session_scope_key: str, payload: Any) -> Any:
         """Recursively anonymize PII in dicts, lists, and strings."""
@@ -423,6 +477,126 @@ def build_second_pass_detector(
         f"detector.second_pass={mode!r} is not a valid mode. "
         "Expected one of: none, opf, encoder, llm, presidio.",
     )
+
+
+class _NameIndex:
+    """A session's known person names, by every nominative form of their words.
+
+    Grows with the vault's rows: each call reads only the values added since.
+    """
+
+    def __init__(self):
+        self.consumed = 0
+        self.words: dict = {}                                  # parsed words, this session only
+        self.by_form: dict[str, set[str]] = {}
+        self.names: dict[str, list[tuple[NameWord, ...]]] = {}  # token -> parsed forms
+        self._seen: set[tuple[str, str]] = set()
+
+    def extend(self, known: KnownValues) -> None:
+        for value in known.values[self.consumed:]:
+            if value.pii_type != "[PERSON_NAME]" or (value.ref_token, value.raw_value) in self._seen:
+                continue
+            self._seen.add((value.ref_token, value.raw_value))
+            words = name_forms(value.raw_value, _cache=self.words)
+            if not words:
+                continue
+            self.names.setdefault(value.ref_token, []).append(words)
+            for word in words:
+                for form in word.forms:
+                    self.by_form.setdefault(form, set()).add(value.ref_token)
+        self.consumed = len(known.values)
+
+    def candidates(self, words: tuple[NameWord, ...]) -> list[str]:
+        """Tokens one of whose forms names the same person as *words*.
+
+        A token that holds a plain nominative form, the record's, is compared
+        on those forms only: the record defines the person.
+        """
+        tokens: set[str] = set()
+        for word in words:
+            for form in word.forms:
+                tokens |= self.by_form.get(form, set())
+        found = []
+        for token in sorted(tokens):
+            forms = self.names.get(token, [])
+            nominative = [form for form in forms if name_reads_nominative(form)]
+            if any(same_name(words, form) for form in (nominative or forms)):
+                found.append(token)
+        return found
+
+
+_NAME_WORD_RE = re.compile(r"[^\W_]+(?:[-'\u2019][^\W_]+)*")
+_SPACES_RE = re.compile(r"[ \u00a0]+")
+_INITIAL_DOT_RE = re.compile(r"\.[ \u00a0]*")
+_COMMA_RE = re.compile(r"[ \u00a0]*,[ \u00a0]*")
+_LATIN_CELL_RE = re.compile(r"[|;\t\r\n]")
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
+
+
+def _first_name_reading(word: str) -> bool:
+    from ._detector_common import _get_morph
+
+    morph = _get_morph()
+    return morph is not None and any(
+        "Name" in p.tag.grammemes and "sing" in p.tag.grammemes for p in morph.parse(word))
+
+
+def _patronymic(word: str) -> bool:
+    return name_forms(word)[0].patronymic if name_forms(word) else False
+
+
+def _cut_name(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """Cut a name finding where it cannot be one name: one span per person.
+
+    Words stay together across plain spaces, a hyphen inside a word and the dot
+    after a one-letter initial. A comma stays in one shape only, surname then
+    given names: one word with no first-name reading before it, a first name
+    after it, a patronymic or nothing after that. A name in Latin script is cut
+    at cell boundaries only and keeps its comma («Smith, John»).
+    """
+    span = text[start:end]
+    words = list(_NAME_WORD_RE.finditer(span))
+    if not words:
+        return []
+    latin = not _CYRILLIC_RE.search(span)
+
+    def gap(i: int) -> str:
+        return span[words[i].end():words[i + 1].start()]
+
+    def joins(i: int, piece_start: int) -> bool:
+        between = gap(i)
+        if latin:
+            return not _LATIN_CELL_RE.search(between)
+        if _SPACES_RE.fullmatch(between):
+            return True
+        if _INITIAL_DOT_RE.fullmatch(between) and len(words[i].group()) == 1:
+            return True
+        if not _COMMA_RE.fullmatch(between) or piece_start != i:
+            return False
+        if _first_name_reading(words[i].group()) or not _first_name_reading(words[i + 1].group()):
+            return False
+        rest = i + 2
+        if rest < len(words) and _SPACES_RE.fullmatch(gap(i + 1)):
+            if not _patronymic(words[rest].group()):
+                return False
+            if rest + 1 < len(words) and _SPACES_RE.fullmatch(gap(rest)):
+                return False
+        return True
+
+    pieces = []
+    piece_start = 0
+    for i in range(len(words) - 1):
+        if not joins(i, piece_start):
+            pieces.append((piece_start, i))
+            piece_start = i + 1
+    pieces.append((piece_start, len(words) - 1))
+    out = []
+    for first, last in pieces:
+        left, right = words[first].start(), words[last].end()
+        if len(words[last].group()) == 1 and span[right:right + 1] == ".":
+            right += 1  # the dot of a closing initial
+        out.append((start + left, start + right))
+    return out
 
 
 def _exempt_pattern(values: Callable[[], Iterable[str]] | None) -> re.Pattern | None:
