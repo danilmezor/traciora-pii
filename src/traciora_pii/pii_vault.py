@@ -82,6 +82,13 @@ CREATE TABLE IF NOT EXISTS token_form (
 """
 
 
+# A person's token of its own made by the known-value pass for a window several
+# known people fit, or one the plain-nominative rule refuses. It is never a
+# record, so the source stays on it whatever later sightings say.
+FRESH_NAME_SOURCE = "anonymize-known-fresh"
+_KEEP_FRESH_SOURCE = "CASE WHEN source = ? THEN source ELSE ? END"
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -356,9 +363,9 @@ class PIIVaultStore:
                     # known-value pass and the leak guard know it next time.
                     self._keep_other_format(session_scope_key, ref_token, raw_value, now)
                 self._conn.execute(
-                    "UPDATE token_map SET last_seen_at = ?, source = ? "
-                    "WHERE session_scope_key = ? AND ref_token = ?",
-                    (now, source, session_scope_key, ref_token),
+                    "UPDATE token_map SET last_seen_at = ?, source = " + _KEEP_FRESH_SOURCE +
+                    " WHERE session_scope_key = ? AND ref_token = ?",
+                    (now, FRESH_NAME_SOURCE, source, session_scope_key, ref_token),
                 )
                 self._conn.execute(
                     "UPDATE session_context SET last_accessed_at = ? "
@@ -399,6 +406,15 @@ class PIIVaultStore:
     def _key_hash(session_scope_key: str, key_seed: str) -> str:
         return hashlib.sha256(f"{session_scope_key}:{_normalize_value(key_seed)}".encode()).hexdigest()[:16]
 
+    def token_source(self, session_scope_key: str, ref_token: str) -> str | None:
+        """The source a token was last seen from; :data:`FRESH_NAME_SOURCE` stays once set."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT source FROM token_map WHERE session_scope_key = ? AND ref_token = ?",
+                (session_scope_key, ref_token),
+            ).fetchone()
+        return row[0] if row is not None else None
+
     def find_token(self, session_scope_key: str, pii_type: str, normalization_key: str) -> str | None:
         """The token stored under *normalization_key*, or None; nothing is created."""
         norm_hash = self._key_hash(session_scope_key, normalization_key.strip())
@@ -435,8 +451,8 @@ class PIIVaultStore:
                     logger.warning("PII vault decryption failed for ref=%s", ref_token)
             for form in forms:
                 self._insert_form(session_scope_key, ref_token, form, now)
-            update = "UPDATE token_map SET last_seen_at = ?, source = ?"
-            params: list = [now, source]
+            update = "UPDATE token_map SET last_seen_at = ?, source = " + _KEEP_FRESH_SOURCE
+            params: list = [now, FRESH_NAME_SOURCE, source]
             if show:
                 update += ", value_ciphertext = ?, value_preview = ?"
                 params += [self._fernet.encrypt(raw_value.encode("utf-8")), _make_preview(raw_value, "")]

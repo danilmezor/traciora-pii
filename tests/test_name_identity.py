@@ -362,3 +362,96 @@ def test_a_lone_surname_beside_a_name_the_detector_misses_still_never_leaves_as_
     (lone,) = _tokens(pii.anonymize_text("s", "Кондратьев сегодня на смене?"))
     out = pii.anonymize_text("s", "Смена: Кондратьев Елисей")
     assert out == f"Смена: {lone} Елисей"
+
+
+# ----------------------------------------------------------------------
+# Third review: the structured path against the old ordered walk
+# ----------------------------------------------------------------------
+
+_ADDRESS = "ул. Ленина, д. 5"
+
+
+class _AddressAfterLabel:
+    """Marks the address only where «Адрес:» stands before it."""
+
+    def detect(self, text):
+        at = text.find("Адрес: " + _ADDRESS)
+        if at < 0:
+            return []
+        start = at + len("Адрес: ")
+        return [SimpleNamespace(detector="fake", start=start, end=start + len(_ADDRESS),
+                                placeholder="[STREET_ADDRESS]", lemma=_ADDRESS.lower())]
+
+
+@pytest.mark.parametrize("extra", [{}, {"c": "почта ivan@mail.ru"}], ids=["address-only", "mixed"])
+def test_a_span_found_in_one_field_is_replaced_in_every_field_without_a_name(vault, extra):
+    pii = PIIVirtualizer(vault, second_pass_detector=_AddressAfterLabel(), excluded_categories=[])
+    source = {"a": "Адрес: " + _ADDRESS, "b": _ADDRESS, **extra}
+    out = pii.anonymize_structured("s", source)
+    (token,) = _tokens(out["a"])
+    assert out["b"] == token
+    assert all(_ADDRESS not in text for text in out.values())
+    assert pii.rehydrate_structured("s", out) == source
+
+
+class _Fusing:
+    """Like ruBERT on adjacent names: capitalised words joined by single spaces are one span."""
+
+    def detect(self, text):
+        import re
+
+        return [SimpleNamespace(detector="fake", start=m.start(), end=m.end(), placeholder="[PERSON_NAME]",
+                                lemma=m.group().lower())
+                for m in re.finditer(r"[А-ЯЁ][а-яё]+(?: [А-ЯЁ][а-яё]+)+", text)]
+
+
+def _shape(values):
+    labels = {}
+    return [REF_TOKEN_PATTERN.sub(lambda m: labels.setdefault(m.group(), f"<T{len(labels)}>"), v) for v in values]
+
+
+@pytest.mark.parametrize("order", [("staff", "note"), ("note", "staff")])
+def test_a_fusing_detector_reads_each_field_as_the_ordered_walk_gave_it(tmp_path, order):
+    texts = {"staff": "Глеб Тюльпанов", "note": "на смене: Глеб Тюльпанов Дарина Колокольцева"}
+    source = {key: texts[key] for key in order}
+    walked = PIIVaultStore(db_path=tmp_path / "walk.db", encryption_key=Fernet.generate_key())
+    walked.open_session("s")
+    walk = PIIVirtualizer(walked, second_pass_detector=_Fusing(), excluded_categories=[])
+    expected = [walk.anonymize_text("s", text) for text in source.values()]
+
+    together = PIIVaultStore(db_path=tmp_path / "together.db", encryption_key=Fernet.generate_key())
+    together.open_session("s")
+    pii = PIIVirtualizer(together, second_pass_detector=_Fusing(), excluded_categories=[])
+    out = pii.anonymize_structured("s", source)
+    assert _shape(list(out.values())) == _shape(expected)
+    assert pii.rehydrate_structured("s", out) == source
+    if order[0] == "staff":
+        (gleb,) = _tokens(out["staff"])
+        (same, darina) = _tokens(out["note"])
+        assert same == gleb != darina
+
+
+def test_limit_a_detected_genitive_that_reads_as_a_woman_splits_the_mans_dative_only(vault):
+    # «Романа Волкова» marked by the detector cannot be told from a woman of that name,
+    # so it is kept as one; his dative is also her accusative and gets a token of its own.
+    roman = vault.get_or_create_token("s", "[PERSON_NAME]", "Волков Роман", normalization_key="name:волков роман")
+    pii = _virtualizer(vault, "Романа Волкова", "Роману Волкову")
+    plain = PIIVirtualizer(vault, excluded_categories=[])
+    (genitive,) = _tokens(pii.anonymize_text("s", "смены Романа Волкова нет"))
+    assert genitive != roman
+    datives = {tuple(_tokens(plain.anonymize_text("s", "передай роману волкову"))),
+               tuple(_tokens(plain.anonymize_text("s", "передай РОМАНУ ВОЛКОВУ"))),
+               tuple(_tokens(pii.anonymize_text("s", "передай Роману Волкову")))}
+    assert len(datives) == 1 and roman not in next(iter(datives)) and genitive not in next(iter(datives))
+    assert _tokens(plain.anonymize_text("s", "с романом волковым")) == [roman]
+
+
+def test_limit_a_form_stored_before_a_second_fitting_person_stays_with_the_first(vault):
+    man = vault.get_or_create_token("s", "[PERSON_NAME]", "Александр Иванов",
+                                    normalization_key="name:александр иванов")
+    plain = PIIVirtualizer(vault, excluded_categories=[])
+    assert _tokens(plain.anonymize_text("s", "передай иванову александру")) == [man]
+    pii = _virtualizer(vault, "Александра Иванова")
+    (woman,) = _tokens(pii.anonymize_structured("s", "Сотрудник: Александра Иванова"))
+    assert woman != man
+    assert _tokens(plain.anonymize_text("s", "найди иванову александру")) == [man]

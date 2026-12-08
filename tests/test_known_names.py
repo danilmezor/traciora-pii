@@ -312,3 +312,26 @@ def test_a_form_once_decided_keeps_its_token_in_any_letter_case(vault):
     assert pii.anonymize_text("s", "передай ильину роману") == f"передай {token}"
     pii.anonymize_text("s", "смены ильина романа нет")  # reads as a woman's name: a token of its own
     assert pii.anonymize_text("s", "передай ИЛЬИНУ РОМАНУ") == f"передай {token}"
+
+
+# Third review: a token of its own made by rule 2 is never a record
+
+
+def test_a_fresh_token_from_prose_does_not_split_the_real_persons_later_mentions(vault):
+    roman = _record(vault, "Волков Роман")
+    pii = _plain(vault)
+    (fresh,) = _tokens(pii.anonymize_text("s", "роман волкова читал"))  # refused: reads as a woman's name
+    assert fresh != roman
+    assert pii.anonymize_text("s", "роман волкову понравился") == f"{roman} понравился"
+    assert pii.anonymize_text("s", "передай роману волкову") == f"передай {roman}"
+
+
+def test_every_case_form_two_namesakes_contest_shares_one_token_of_its_own(vault):
+    petrovich = _record(vault, "Сидоров Иван Петрович")
+    sergeevich = _record(vault, "Сидоров Иван Сергеевич")
+    pii = _plain(vault)
+    tokens = {tuple(_tokens(pii.anonymize_text("s", f"про {form} речь")))
+              for form in ("ивану сидорову", "ивана сидорова", "иваном сидоровым", "иване сидорове")}
+    assert len(tokens) == 1
+    ((shared,),) = tokens
+    assert shared not in (petrovich, sergeevich)

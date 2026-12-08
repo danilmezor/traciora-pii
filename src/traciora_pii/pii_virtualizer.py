@@ -7,6 +7,7 @@ import bisect
 from contextlib import ExitStack
 import logging
 import re
+import secrets
 import unicodedata
 import weakref
 from collections.abc import Callable, Iterable, Iterator
@@ -28,6 +29,7 @@ from .pii_leak_guard import extract_strings
 from .pii_vault import (
     _SEPARATORS_RE,
     BARE_ID_PATTERN,
+    FRESH_NAME_SOURCE,
     NORMALIZE_SEPARATORS,
     PARTIAL_REF_TOKEN_PATTERN,
     REF_TOKEN_PATTERN,
@@ -245,7 +247,7 @@ class PIIVirtualizer:
                 if learn and token is not None:
                     self._vault.add_form(scope, token, raw, source="anonymize-known")
                 elif token is None:
-                    token = self._name_token(scope, raw, set(refused))
+                    token = self._fresh_name_token(scope, raw, refused)
                 parts += [text[pos:start], token]
                 pos = end
         parts.append(text[pos:])
@@ -277,7 +279,18 @@ class PIIVirtualizer:
         pass catches, in every text, a name decided in another one.
         """
         deferred: list = []
-        staged = [self._stage_text(scope, text, exempt, predicted, deferred) for text in texts]
+        # A name found in an earlier text reaches a later text's detector as a
+        # token, as it did when each text was decided before the next: a
+        # provisional one, swapped for the decided token at the end. A detector
+        # that joins adjacent names then still sees him apart from her.
+        provisional: dict[str, str] = {}
+        staged = []
+        for text in texts:
+            result, spans = self._stage_text(scope, text, exempt, predicted, deferred, provisional)
+            staged.append((result, spans))
+            for start, end, placeholder, _ in spans:
+                if placeholder == "[PERSON_NAME]" and result[start:end] not in provisional:
+                    provisional[result[start:end]] = self._provisional_token(scope, texts, provisional)
         raws = [text[start:end] for text, spans in staged
                 for start, end, placeholder, _ in spans if placeholder == "[PERSON_NAME]"]
         if not any(spans for _, spans in staged):
@@ -288,12 +301,23 @@ class PIIVirtualizer:
         with self._vault.batch():
             names = self._name_tokens(scope, raws)
             out = [self._substitute(scope, text, spans, names) for text, spans in staged]
-        if names or deferred:
-            out = [self._replace_known_values(scope, text, exempt) if text else text for text in out]
-        return out
+        for raw, stand_in in provisional.items():
+            out = [text.replace(stand_in, names[raw]) for text in out]
+        # A span decided in one text (a name, an address the detector marked only
+        # there) is replaced in every other text that holds it.
+        return [self._replace_known_values(scope, text, exempt) if text else text for text in out]
+
+    def _provisional_token(self, scope: str, texts: list[str], taken: dict[str, str]) -> str:
+        """A name token that names nothing yet: in no text, the vault and no other stand-in."""
+        while True:
+            token = f"person_name_ref:pe_{secrets.token_hex(4)}"
+            if (token not in taken.values() and not any(token in text for text in texts)
+                    and self._vault.resolve_token(scope, token) is None):
+                return token
 
     def _stage_text(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
-                    predicted: dict[str, list] | None, deferred: list | None = None) -> tuple[str, list]:
+                    predicted: dict[str, list] | None, deferred: list | None = None,
+                    provisional: dict[str, str] | None = None) -> tuple[str, list]:
         """One text through every pass but the name decisions: the text, and the
         second pass's spans in it (names undecided)."""
         if not text:
@@ -329,6 +353,8 @@ class PIIVirtualizer:
         # turn the configured detector did not cover is never returned.
         if self._second_pass is None:
             return result, []
+        if provisional:
+            result = _put_provisional(result, provisional)
         if predicted is not None and result in predicted:
             opf_findings = predicted[result]
         else:
@@ -427,7 +453,7 @@ class PIIVirtualizer:
         index = self._name_indexes.get(known.anchor)
         if index is None:
             index = self._name_indexes[known.anchor] = _NameIndex()
-        index.extend(known)
+        index.extend(known, partial(self._vault.token_source, scope))
         return index
 
     def _name_tokens(self, scope: str, raws: list[str]) -> dict[str, str]:
@@ -485,6 +511,22 @@ class PIIVirtualizer:
             shown = self._vault.resolve_token(scope, token)
             show = shown is not None and not name_reads_nominative(name_forms(shown, _cache=index.words))
         self._vault.add_form(scope, token, raw, show=show, source="anonymize-opf")
+        return token
+
+    def _fresh_name_token(self, scope: str, raw: str, refused: tuple) -> str:
+        """A person's token of its own for a window the known records *refused* contest.
+
+        Every form the same set of records contests shares one token («ивану
+        сидорову», «ивана сидорова» with two namesakes known). It is marked so it
+        never counts as a record: its text may read as a nominative («роман
+        волкова»), and as a record it would split the real person's later forms.
+        """
+        key = "fresh:" + "|".join(sorted(refused))
+        token = self._vault.find_token(scope, "[PERSON_NAME]", key)
+        if token is None:
+            return self._vault.get_or_create_token(scope, "[PERSON_NAME]", raw, source=FRESH_NAME_SOURCE,
+                                                   normalization_key=key)
+        self._vault.add_form(scope, token, raw, source=FRESH_NAME_SOURCE)
         return token
 
     def anonymize_structured(self, session_scope_key: str, payload: Any) -> Any:
@@ -669,9 +711,10 @@ class _NameIndex:
         self.window_lengths: set[int] = set()
         self.prefixes: set[str] = set()       # first three folded letters of a record word's forms
         self.stored: dict[str, str] = {}      # a stored form of two or more words, lowercase -> its token
+        self.fresh: dict[str, bool] = {}      # token -> made by rule 2 as a person of its own (never a record)
         self._ordinary: dict[str, bool] = {}  # word -> it has an ordinary, non-name reading
 
-    def extend(self, known: KnownValues) -> None:
+    def extend(self, known: KnownValues, source_of: Callable[[str], str | None] | None = None) -> None:
         for value in known.values[self.consumed:]:
             if value.pii_type != "[PERSON_NAME]" or (value.ref_token, value.raw_value) in self._seen:
                 continue
@@ -682,7 +725,7 @@ class _NameIndex:
             self.names.setdefault(value.ref_token, []).append(words)
             if len(words) >= 2:
                 self.stored.setdefault(_name_text_key(value.raw_value), value.ref_token)
-            if name_reads_nominative(words):
+            if name_reads_nominative(words) and not self._is_fresh(value.ref_token, source_of):
                 self.records.setdefault(value.ref_token, []).append(words)
                 if len(words) >= 2 and all(len(word.folded) > 1 for word in words):
                     self.window_tokens.add(value.ref_token)
@@ -695,6 +738,12 @@ class _NameIndex:
                 for form in word.forms:
                     self.by_form.setdefault(form, set()).add(value.ref_token)
         self.consumed = len(known.values)
+
+    def _is_fresh(self, token: str, source_of: Callable[[str], str | None] | None) -> bool:
+        fresh = self.fresh.get(token)
+        if fresh is None:
+            fresh = self.fresh[token] = source_of is not None and source_of(token) == FRESH_NAME_SOURCE
+        return fresh
 
     def _near(self, words: tuple[NameWord, ...]) -> set[str]:
         tokens: set[str] = set()
@@ -806,6 +855,14 @@ def _glued(text: str, start: int, end: int) -> bool:
     return bool((before and before in _GLUE and start > 1 and (text[start - 2].isalnum() or text[start - 2] == "_"))
                 or (after and after in _GLUE and end + 1 < len(text)
                     and (text[end + 1].isalnum() or text[end + 1] == "_")))
+
+
+def _put_provisional(text: str, provisional: dict[str, str]) -> str:
+    """Each name an earlier text held becomes its stand-in token, as a known value would."""
+    pattern = "|".join(re.escape(raw) for raw in sorted(provisional, key=len, reverse=True))
+    # Uncached: re's module cache would keep the names after the session.
+    return _compile_uncached(f"{_KNOWN_LEFT}(?:{pattern}){_KNOWN_RIGHT}", 0).sub(
+        lambda m: provisional[m.group()], text)
 
 
 def _merged_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:

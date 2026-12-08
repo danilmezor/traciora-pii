@@ -118,11 +118,14 @@ them for every `[PERSON_NAME]` finding, whatever detector found it.
 - **One text or one tool result is decided together.** A known token that two
   different people in the same text both fit is contested and neither joins
   it: a typed «Ивану Сидорову» stays its own token when a list then shows two
-  namesakes, in either order. A structured tool result counts as one text: the
-  names of all its fields are gathered first and decided together, so rows,
-  keys and nesting in any order give the same tokens. A token holding no
-  record is also left alone when another token's record fits it. Records are
-  decided before other forms, so a list's order changes nothing.
+  namesakes, in either order. In a structured tool result the names the
+  detector finds in all its fields, records included, are decided together,
+  and their order changes nothing. Each field is still read in turn: a name
+  found in an earlier field reaches a later field's detector as a stand-in
+  token, so a detector that joins adjacent names reads what it read when each
+  field was decided before the next. A token holding no record is also left
+  alone when another token's record fits it. Records are decided before other
+  forms.
 - **The token shows the record's form.** When a name typed in another case
   joins a token and later the plain nominative is seen (usually in a tool
   result), the token shows the nominative from then on. Only forms that were
@@ -168,8 +171,12 @@ person the session already holds is caught there without it:
    fits two or more records, or whose words fit a record the plain-nominative
    rule refuses («александра иванова» with only Александр Иванов known,
    «петра фёдорова», «анне шевченко»), is a person all the same and gets a
-   token of its own, never the record's. A window that fits no record is left
-   alone. Only words whose first three letters match a case form of a known
+   token of its own, never the record's. Every form the same set of records
+   contests shares that one token («ивану сидорову», «ивана сидорова»,
+   «иваном сидоровым» with two namesakes known), which restores in the first
+   form typed. It never counts as a record, even when its text reads as a
+   nominative («роман волкова»), so the real person's later forms still find
+   him. A window that fits no record is left alone. Only words whose first three letters match a case form of a known
    record word are parsed. Without pymorphy3 this rule is off.
 
 Rule 2 runs before rule 1, longest window first, so a stored two-word form
@@ -178,15 +185,28 @@ takes the front of a longer name («полозову ивану ренатови
 rest as text. A form already stored keeps its token in any letter case.
 
 A speculative pass over a structured tool result (the detector's batch path)
-writes nothing: it only replaces windows of one known person. The one
-decision per tool result is the only thing that writes.
+writes nothing: it only replaces windows of one known person. Rule 2 itself
+decides a lowercase window field by field, as each field is read, before the
+result's detected names and records are decided: a lowercase mention and a
+new namesake's record in the same tool result are not decided together.
 
-False alarms these rules make: a lowercase street, shop or brand named after
-someone on the list («улица веры лебедевой» when Вера Лебедева is staff) is
-masked as that person; a lowercase phrase of ordinary words equal to a
-record's own words («белая роза» when Роза Белая is staff) is masked by rule 1.
-The false-alarm measure in the evaluation runs ordinary prose against a full
-staff list.
+False alarms these rules make:
+
+- a lowercase street, shop or brand named after someone on the list («улица
+  веры лебедевой» when Вера Лебедева is staff) is masked as that person;
+- a lowercase phrase of ordinary words equal to a record's own words («белая
+  роза» when Роза Белая is staff, «орлов лев» when Орлов Лев is) is masked by
+  rule 1;
+- a first-name form next to a surname form of a known person in ordinary
+  prose is masked as that person and restores in the record's form («слава
+  морозову и всем» with Слава Морозов known, «ехали в павлов павла не было»
+  with Павел Павлов known);
+- such a pair that a known person's words fit but the plain-nominative rule
+  refuses gets a token of its own: «роман ильина», «роман волкова», «марка
+  зайцева», «лева зайцева».
+
+The evaluation measures them against a full staff list: ordinary prose, and
+lines that put a staff member's first-name and surname forms side by side.
 
 ### Known limits
 
@@ -196,6 +216,14 @@ staff list.
   Александра Иванова is known; it gets a token of its own when only he is
   known and the detector marks it; written in lowercase with the detector
   off, it gets a token of its own too. A directory lookup still finds him.
+  When the detector marked it, it cannot be told from a woman of that name and
+  is kept as one: his later dative, which is also her accusative («роману
+  волкову»), then gets one token of its own in any letter case; his other
+  forms («романом волковым») stay his. In lowercase with the detector off it
+  splits nothing.
+- A form stored for one person before a second person it fits became known
+  keeps the first person's token: «иванову александру» typed while only he is
+  known stays his after Александра Иванова appears.
 - A man's dative equals a woman's accusative («Иванову Александру»): an
   ambiguous dative goes to the only record that fits, which may be the woman,
   and gets a token of its own when both are known.

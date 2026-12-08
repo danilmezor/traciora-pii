@@ -567,6 +567,29 @@ def false_alarm_runs(staff: Sequence[str], prose: str) -> Dict[str, Any]:
     return {"words": words, "masked": masked}
 
 
+def adjacent_runs(staff: Sequence[str], lines: Sequence[str]) -> Dict[str, Any]:
+    """Each line once, after the list, no detector: which lines had a window masked, and as whom."""
+    from traciora_pii.pii_vault import REF_TOKEN_PATTERN
+
+    vault, plain, scope, tokens = _staff_session(staff)
+    records = set(tokens.values())
+    masked = []
+    for line in lines:
+        out = plain.anonymize_text(scope, line)
+        found = REF_TOKEN_PATTERN.findall(out)
+        if found:
+            masked.append((line, [("as " + vault.resolve_token(scope, t)) if t in records else "a token of its own"
+                                  for t in found], plain.rehydrate_text(scope, out)))
+    vault.close_session(scope)
+    return {"lines": len(lines), "masked": masked}
+
+
+def adjacent_markdown(result: Dict[str, Any], title: str) -> str:
+    lines = [f"## {title}", "", f"{result['lines']} lines; lines with a window masked: {len(result['masked'])}"]
+    lines += [f"- «{line}» → {', '.join(what)}; restores as «{restored}»" for line, what, restored in result["masked"]]
+    return "\n".join(lines)
+
+
 def staff_markdown(result: Dict[str, Any], title: str) -> str:
     lines = [f"## {title}", "",
              f"{result['people']} people seen once in one tool result; each then typed with no detector. "
@@ -599,13 +622,23 @@ def false_alarm_markdown(result: Dict[str, Any], title: str) -> str:
 
 
 def _staff_main(args) -> int:
-    from benchmarks.pii_evaluation.dataset.identity_staff import LATIN_PROSE, LATIN_STAFF, PROSE, STAFF
+    from benchmarks.pii_evaluation.dataset.identity_staff import (
+        ADJACENT_LINES,
+        APART_LINES,
+        LATIN_PROSE,
+        LATIN_STAFF,
+        PROSE,
+        STAFF,
+    )
 
     label = args.label or "this library"
     text = "\n\n".join([
         staff_markdown(staff_runs(STAFF), f"Full staff list, detector off ({label})"),
         false_alarm_markdown(false_alarm_runs(STAFF, PROSE), f"False alarms, Russian prose ({label})"),
         false_alarm_markdown(false_alarm_runs(LATIN_STAFF, LATIN_PROSE), f"False alarms, Latin prose ({label})"),
+        adjacent_markdown(adjacent_runs(STAFF, ADJACENT_LINES),
+                          f"False alarms, a first-name form beside a surname form of one staff member ({label})"),
+        adjacent_markdown(adjacent_runs(STAFF, APART_LINES), f"False alarms, the same words apart ({label})"),
     ])
     print(text)
     if args.output:

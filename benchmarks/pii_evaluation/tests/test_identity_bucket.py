@@ -77,3 +77,11 @@ def test_a_full_staff_list_with_the_detector_off_names_no_wrong_person_and_masks
     assert sum(row["partly plain"] for row in result["rows"].values()) == 0
     assert false_alarm_runs(STAFF, PROSE)["masked"] == []
     assert false_alarm_runs(LATIN_STAFF, LATIN_PROSE)["masked"] == []
+
+
+def test_a_staff_members_name_words_apart_in_prose_are_never_masked():
+    # The same words side by side are measured and reported, not held at zero.
+    from benchmarks.pii_evaluation.dataset.identity_staff import APART_LINES, STAFF
+    from benchmarks.pii_evaluation.measure_vault_ref_stability import adjacent_runs
+
+    assert adjacent_runs(STAFF, APART_LINES)["masked"] == []
