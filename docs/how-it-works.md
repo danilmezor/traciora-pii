@@ -77,6 +77,7 @@ The vault stores, per token: category, encrypted value, a short audit preview
 (first three and last two characters), first/last seen times and the source.
 Every other form a token was given (a name's case forms and letter cases, a
 phone's other formats) is kept, encrypted, in a second table.
+
 Use `":memory:"` for a throwaway vault or a file path for a persistent one.
 Keep the Fernet key stable to read a persistent vault across restarts.
 
