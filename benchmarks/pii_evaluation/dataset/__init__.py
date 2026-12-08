@@ -193,6 +193,21 @@ def load_dataset(*, regenerate: bool = False) -> Tuple[EvalQuery, ...]:
     return tuple(queries)
 
 
+def load_identity_bucket() -> Tuple[EvalQuery, ...]:
+    """The hand-written ``identity`` bucket (``scenarios/identity.yaml``), with its tool records registered.
+
+    Kept out of :func:`load_dataset` so the trilingual suite's numbers do not move;
+    ``run_experiment --bucket identity`` asks for it by name.
+    """
+    from benchmarks.pii_evaluation.dataset.identity import load_identity_queries
+    from benchmarks.pii_evaluation.tools import register_directories, register_fixtures
+
+    queries, directories, customers = load_identity_queries()
+    register_directories(directories)
+    register_fixtures(customers)
+    return queries
+
+
 def load_fixtures(*, regenerate: bool = False) -> Tuple:
     """Return the per-scenario synthetic records (without registering)."""
     _, fixtures = _load_internal(regenerate=regenerate)
@@ -216,4 +231,5 @@ __all__ = [
     "PIIGroundTruth",
     "load_dataset",
     "load_fixtures",
+    "load_identity_bucket",
 ]

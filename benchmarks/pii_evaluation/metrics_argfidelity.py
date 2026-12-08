@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from typing import Any, Callable, Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from benchmarks.pii_evaluation.dataset import EvalQuery, ExpectedToolCall
 from benchmarks.pii_evaluation.pipelines import RunResult
@@ -257,3 +257,142 @@ def per_bucket_per_language_report(
             "leak_guard_trigger_rate": leak.get(config, 0.0),
         }
     return out
+
+
+# ----------------------------------------------------------------------
+# The identity bucket: one person, one token
+# ----------------------------------------------------------------------
+
+# Characters that never belong inside one name: a table cell, a list.
+_NAME_SEPARATORS = re.compile(r"[|;/—–\n\t]")
+
+
+def _ratio(hits: int, total: int) -> Optional[float]:
+    return hits / total if total else None
+
+
+def identity_case_scores(run: Any) -> Dict[str, Any]:
+    """The four measures for one replayed identity case.
+
+    ``one_token``  share of a person's mentions that carry that person's token
+                   (its record form's, else its first mention's); lone words
+                   and known limits are left out, they keep their own token;
+    ``wrong_merges`` tokens that cover mentions of two different people;
+    ``round_trip`` share of turns and tool results that restore to what went
+                   in, a merged mention restored in its record's form allowed;
+    ``shown_form`` share of merged tokens that show the record's form once seen.
+
+    ``holds`` adds the case's own checks: no stored name holds a list or cell
+    separator, and every call answered with the expected person.
+    """
+    by_key: Dict[Tuple[str, str], List[Any]] = defaultdict(list)
+    for seen in run.mentions:
+        by_key[(seen.person, seen.placeholder)].append(seen)
+
+    own_token: Dict[Tuple[str, str], Optional[str]] = {}
+    hits = total = 0
+    for key, seen in by_key.items():
+        counted = [m for m in seen if m.flag not in ("lone", "limit")]
+        if not counted:
+            continue
+        anchor = next((m for m in counted if m.record), counted[0])
+        own_token[key] = anchor.token
+        total += len(counted)
+        hits += sum(1 for m in counted if m.token is not None and m.token == anchor.token)
+
+    people_by_token: Dict[str, set] = defaultdict(set)
+    for seen in run.mentions:
+        if seen.token:
+            people_by_token[seen.token].add(seen.person)
+    wrong = sorted(token for token, people in people_by_token.items() if len(people) > 1)
+
+    restored = sum(1 for step in run.steps if step.restored in (step.original, step.allowed))
+
+    shown_hits = shown_total = 0
+    for (person, placeholder), seen in by_key.items():
+        if placeholder != "[PERSON_NAME]":
+            continue
+        record = next((m for m in seen if m.record and m.flag not in ("lone", "limit")), None)
+        token = own_token.get((person, placeholder))
+        if record is None or token is None or record.token != token:
+            continue
+        if not any(not m.record and m.token == token for m in seen):
+            continue
+        shown_total += 1
+        shown_hits += run.shown.get(token) == record.text
+
+    dirty = [value for value in run.name_values
+             if _NAME_SEPARATORS.search(value) or value.count(",") > 1]
+    calls_ok = all(call.got == call.expect for call in run.calls)
+    limits = [f"{m.text} ({m.person})" for m in run.mentions if m.flag == "limit"]
+    scores = {
+        "case": run.case.id,
+        "language": run.case.language,
+        "re_enacts": run.case.re_enacts,
+        "one_token": _ratio(hits, total),
+        "one_token_counts": (hits, total),
+        "wrong_merges": len(wrong),
+        "round_trip": _ratio(restored, len(run.steps)),
+        "round_trip_counts": (restored, len(run.steps)),
+        "shown_form": _ratio(shown_hits, shown_total),
+        "shown_form_counts": (shown_hits, shown_total),
+        "separator_values": dirty,
+        "calls": [(call.tool, call.passed, call.got, call.expect) for call in run.calls],
+        "calls_ok": calls_ok,
+        "limits": limits,
+    }
+    scores["holds"] = (
+        scores["wrong_merges"] == 0
+        and (scores["one_token"] in (None, 1.0))
+        and (scores["round_trip"] in (None, 1.0))
+        and (scores["shown_form"] in (None, 1.0))
+        and not dirty and calls_ok
+    )
+    return scores
+
+
+def identity_report(runs: Sequence[Any]) -> Dict[str, Any]:
+    cases = [identity_case_scores(run) for run in runs]
+    totals = {}
+    for name in ("one_token", "round_trip", "shown_form"):
+        hit = sum(c[f"{name}_counts"][0] for c in cases)
+        total = sum(c[f"{name}_counts"][1] for c in cases)
+        totals[name] = _ratio(hit, total)
+        totals[f"{name}_counts"] = (hit, total)
+    totals["wrong_merges"] = sum(c["wrong_merges"] for c in cases)
+    totals["holds"] = sum(1 for c in cases if c["holds"])
+    return {"cases": cases, "totals": totals}
+
+
+def _cell(value: Optional[float], counts: Tuple[int, int]) -> str:
+    return "n/a" if value is None else f"{value:.2f} ({counts[0]}/{counts[1]})"
+
+
+def identity_markdown(report: Mapping[str, Any], *, title: str) -> str:
+    lines = [
+        f"## {title}",
+        "",
+        "| Case | One person, one token | Wrong merges | Round trip | Shown form | Case holds |",
+        "|---|---:|---:|---:|---:|:---:|",
+    ]
+    for c in report["cases"]:
+        notes = []
+        if c["separator_values"]:
+            notes.append(f"separator in {len(c['separator_values'])} stored name(s)")
+        if not c["calls_ok"]:
+            notes.append("lookup failed")
+        holds = "yes" if c["holds"] else "no" + (f" ({'; '.join(notes)})" if notes else "")
+        lines.append(
+            f"| `{c['case']}` | {_cell(c['one_token'], c['one_token_counts'])} | {c['wrong_merges']} | "
+            f"{_cell(c['round_trip'], c['round_trip_counts'])} | {_cell(c['shown_form'], c['shown_form_counts'])} | {holds} |"
+        )
+    t = report["totals"]
+    lines.append(
+        f"| **all** | {_cell(t['one_token'], t['one_token_counts'])} | {t['wrong_merges']} | "
+        f"{_cell(t['round_trip'], t['round_trip_counts'])} | {_cell(t['shown_form'], t['shown_form_counts'])} | "
+        f"{t['holds']}/{len(report['cases'])} |"
+    )
+    limits = [f"`{c['case']}`: {', '.join(c['limits'])}" for c in report["cases"] if c["limits"]]
+    if limits:
+        lines += ["", "Known-limit mentions (not counted): " + "; ".join(limits)]
+    return "\n".join(lines)

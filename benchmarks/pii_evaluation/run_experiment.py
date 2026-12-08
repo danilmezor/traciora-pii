@@ -52,7 +52,7 @@ from benchmarks.pii_evaluation.cli_common import (
     detector_llm_overrides,
     model_slug,
 )
-from benchmarks.pii_evaluation.dataset import EvalQuery, load_dataset
+from benchmarks.pii_evaluation.dataset import EvalQuery, load_dataset, load_identity_bucket
 from benchmarks.pii_evaluation import metrics
 from benchmarks.pii_evaluation import metrics_argfidelity
 from benchmarks.pii_evaluation.pipelines import (
@@ -872,7 +872,10 @@ def main() -> int:
     config = _apply_cli_overrides(config, args)
     opf_model = args.opf_model or config.detector.opf.default_model
 
-    dataset = _filter_dataset(list(load_dataset()), args)
+    full = list(load_dataset())
+    if args.bucket == "identity":
+        full.extend(load_identity_bucket())
+    dataset = _filter_dataset(full, args)
 
     # Build the second-pass detector before the dry-run branch so the
     # precision/recall sanity check actually reflects the requested

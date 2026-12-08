@@ -10,15 +10,19 @@ Usage:
 
   python -m benchmarks.pii_evaluation.measure_vault_ref_stability              # base OPF
   python -m benchmarks.pii_evaluation.measure_vault_ref_stability --routed ... # fine-tuned routed
+  python -m benchmarks.pii_evaluation.measure_vault_ref_stability --identity scripted  # identity bucket, free
+  python -m benchmarks.pii_evaluation.measure_vault_ref_stability --identity encoder   # identity bucket, ruBERT
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from cryptography.fernet import Fernet
 
@@ -78,6 +82,237 @@ def vault_ref_stability(
     }
 
 
+# ----------------------------------------------------------------------
+# The identity bucket: every mention of every person, in turns and tool results
+# ----------------------------------------------------------------------
+
+@dataclass
+class MentionSeen:
+    """One mention after anonymization: the token that covers it, or None."""
+    step: int
+    person: str
+    text: str
+    flag: str
+    record: bool
+    placeholder: str
+    token: Optional[str]
+
+
+@dataclass
+class StepSeen:
+    step: int
+    kind: str                 # "user" | "tool"
+    original: str
+    anonymized: str
+    restored: str
+    allowed: str              # the restore with each merged mention shown in its record's form
+
+
+@dataclass
+class CallSeen:
+    step: int
+    tool: str
+    passed: str               # what the tool received: the mention's token, restored
+    expect: Optional[str]
+    got: Optional[str]
+
+
+@dataclass
+class CaseRun:
+    case: Any
+    mentions: List[MentionSeen] = field(default_factory=list)
+    steps: List[StepSeen] = field(default_factory=list)
+    calls: List[CallSeen] = field(default_factory=list)
+    shown: Dict[str, Optional[str]] = field(default_factory=dict)   # token -> resolved at the end
+    name_values: List[str] = field(default_factory=list)            # every stored person-name value
+
+
+class ScriptedNameDetector:
+    """A second pass that returns, for the step being replayed, the spans the case declares.
+
+    It stands in for a detector that finds every name, so the free run measures
+    identity alone. A declared span the earlier passes already replaced is not
+    in the text any more and is not returned, as with a real detector.
+    """
+
+    def __init__(self):
+        self.names: Sequence[str] = ()
+        self.phones: Sequence[str] = ()
+
+    def detect(self, text: str) -> list:
+        from traciora_pii._detector_common import LLMFinding, normalize_person_lemma
+
+        taken: List[Tuple[int, int]] = []
+        findings = []
+        wanted = [(span, "[PERSON_NAME]") for span in self.names] + [(span, "[PHONE]") for span in self.phones]
+        for span, placeholder in sorted(wanted, key=lambda item: -len(item[0])):
+            start = text.find(span)
+            while start >= 0:
+                end = start + len(span)
+                if not any(start < right and left < end for left, right in taken):
+                    taken.append((start, end))
+                    lemma = (normalize_person_lemma(span, span.lower()) if placeholder == "[PERSON_NAME]"
+                             else " ".join(span.split()).lower())
+                    findings.append(LLMFinding("scripted", start, end, placeholder, lemma))
+                start = text.find(span, end)
+        return sorted(findings, key=lambda f: f.start)
+
+
+def _covering_tokens(original: str, anonymized: str, hints: Sequence[str] = ()) -> List[Tuple[int, int, str]]:
+    """Where each token of *anonymized* stands in *original*: (start, end, token).
+
+    Anonymization only replaces spans by tokens, so the literal text between
+    tokens appears in the original in order. A pattern of those literals with a
+    group per token recovers the spans. Each group tries the declared mention
+    texts (*hints*) first, so two tokens side by side split where the mentions
+    do; a token covering more than one mention falls back to the shortest span.
+    """
+    from traciora_pii.pii_vault import REF_TOKEN_PATTERN
+
+    tokens = list(REF_TOKEN_PATTERN.finditer(anonymized))
+    if not tokens:
+        return []
+    pieces, pos = [], 0
+    for match in tokens:
+        pieces.append(re.escape(anonymized[pos:match.start()]))
+        pos = match.end()
+    pieces.append(re.escape(anonymized[pos:]))
+    options = "|".join(re.escape(h) for h in sorted(set(hints), key=len, reverse=True) if h)
+    group = f"((?:{options})|.+?)" if options else "(.+?)"
+    aligned = re.fullmatch(group.join(pieces), original, re.DOTALL)
+    if aligned is None:
+        raise ValueError("anonymized text does not align with its original")
+    return [(aligned.start(i + 1), aligned.end(i + 1), match.group()) for i, match in enumerate(tokens)]
+
+
+def _place(text: str, mentions: Sequence[Any]) -> List[Tuple[int, int, Any]]:
+    """Each mention's span in *text*, searched in order."""
+    placed, cursor = [], 0
+    for mention in mentions:
+        start = text.find(mention.text, cursor)
+        if start < 0:
+            start = text.find(mention.text)
+        placed.append((start, start + len(mention.text), mention))
+        cursor = start + len(mention.text)
+    return placed
+
+
+def replay_identity_case(virtualizer: PIIVirtualizer, case: Any, *, scripted: Optional[ScriptedNameDetector] = None,
+                         scope: Optional[str] = None) -> CaseRun:
+    """Replay one identity case in one vault session, as a host agent would.
+
+    User turns go through ``anonymize_text``; tool results through
+    ``anonymize_structured``, as the tool broker sends them. A call passes the
+    token a user mention got, restored, to the bucket's tool; its answer is a
+    tool result like any other.
+    """
+    from benchmarks.pii_evaluation import tools as eval_tools
+    from benchmarks.pii_evaluation.dataset.identity import Mention
+
+    vault = virtualizer._vault
+    scope = scope or f"identity:{case.id}"
+    vault.open_session(scope)
+    run = CaseRun(case)
+    last_user: Dict[str, Optional[str]] = {}
+
+    def through(index: int, kind: str, text: str, mentions: Sequence[Any], names, phones) -> Dict[str, Optional[str]]:
+        if scripted is not None:
+            scripted.names = tuple(names) if names is not None else tuple(
+                m.text for m in mentions if m.placeholder == "[PERSON_NAME]")
+            scripted.phones = tuple(phones)
+        anonymized = (virtualizer.anonymize_text(scope, text) if kind == "user"
+                      else virtualizer.anonymize_structured(scope, text))
+        covered = _covering_tokens(text, anonymized, [m.text for m in mentions])
+        by_text: Dict[str, Optional[str]] = {}
+        placed = _place(text, mentions)
+        for start, end, mention in placed:
+            token = next((tok for left, right, tok in covered if left <= start and end <= right), None)
+            run.mentions.append(MentionSeen(index, mention.person, mention.text, mention.flag, mention.record,
+                                            mention.placeholder, token))
+            by_text[mention.text] = token
+        restored = virtualizer.rehydrate_text(scope, anonymized)
+        allowed = text
+        for start, end, mention in reversed(placed):
+            token = by_text.get(mention.text)
+            record = case.people.get(mention.person)
+            if token and mention.placeholder == "[PERSON_NAME]" and vault.resolve_token(scope, token) == record:
+                allowed = allowed[:start] + record + allowed[end:]
+        run.steps.append(StepSeen(index, kind, text, anonymized, restored, allowed))
+        return by_text
+
+    for index, step in enumerate(case.steps):
+        if step.kind == "user":
+            last_user = through(index, "user", step.text, step.mentions, step.detect, step.detect_phone)
+        elif step.kind == "tool":
+            body = case.lists[step.list_id]
+            through(index, "tool", body.text, body.mentions, body.detect, ())
+        else:
+            token = last_user.get(step.of)
+            passed = (vault.resolve_token(scope, token) if token else None) or step.of
+            if step.tool == "directory_find":
+                result = eval_tools.find_in_directory(step.list_id, passed)
+            else:
+                result = eval_tools._lookup_or_not_found(eval_tools._PHONE_INDEX, eval_tools._normalize_phone(passed))
+            try:
+                got = json.loads(result).get("record_id")
+            except (ValueError, AttributeError):
+                got = None
+            run.calls.append(CallSeen(index, step.tool, passed,
+                                      case.record_id(step.expect) if step.expect else None, got))
+            mentions = [Mention(person, name, record=True) for person, name in case.people.items() if name in result]
+            through(index, "tool", result, mentions, None, ())
+
+    for seen in run.mentions:
+        if seen.token and seen.token not in run.shown:
+            run.shown[seen.token] = vault.resolve_token(scope, seen.token)
+    run.name_values = [v.raw_value for v in vault.known_values(scope).values if v.pii_type == "[PERSON_NAME]"]
+    vault.close_session(scope)
+    return run
+
+
+def identity_runs(virtualizer: PIIVirtualizer, cases: Sequence[Any], *,
+                  scripted: Optional[ScriptedNameDetector] = None) -> List[CaseRun]:
+    from benchmarks.pii_evaluation.dataset import load_identity_bucket
+
+    load_identity_bucket()  # registers the bucket's lists and customers with the tools
+    return [replay_identity_case(virtualizer, case, scripted=scripted) for case in cases]
+
+
+def _identity_main(args) -> int:
+    from benchmarks.pii_evaluation.dataset.identity import load_identity_cases
+    from benchmarks.pii_evaluation.metrics_argfidelity import identity_report, identity_markdown
+
+    cases = load_identity_cases()
+    vault = PIIVaultStore(db_path=":memory:", encryption_key=Fernet.generate_key())
+    if args.identity == "scripted":
+        scripted = ScriptedNameDetector()
+        virt = PIIVirtualizer(vault, second_pass_detector=scripted, excluded_categories=[])
+    else:
+        from traciora_pii.pii_virtualizer import build_second_pass_detector
+
+        cfg = load_config().with_overrides({"detector": {"second_pass": "encoder"}})
+        scripted = None
+        virt = PIIVirtualizer(vault, second_pass_detector=build_second_pass_detector(cfg), config=cfg)
+    runs = identity_runs(virt, cases, scripted=scripted)
+    report = identity_report(runs)
+    title = args.label or f"identity bucket, {args.identity} detector"
+    text = identity_markdown(report, title=title)
+    print(text)
+    if args.details:
+        for run in runs:
+            print(f"\n### {run.case.id}")
+            for step in run.steps:
+                print(f"- [{step.kind}] {step.anonymized!r}")
+                if step.restored != step.original:
+                    print(f"  restored: {step.restored!r}")
+            for call in run.calls:
+                print(f"- call {call.tool}({call.passed!r}) -> {call.got} (expected {call.expect})")
+            print(f"- stored names: {run.name_values!r}")
+    if args.output:
+        Path(args.output).write_text(text + "\n", encoding="utf-8")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -105,7 +340,16 @@ def main(argv=None) -> int:
     parser.add_argument("--label", default=None,
                         help="Free-text label printed alongside the numbers "
                              "so multiple invocations can be tagged in a log.")
+    parser.add_argument("--identity", choices=["scripted", "encoder"], default=None,
+                        help="Measure the identity bucket instead: 'scripted' returns each case's "
+                             "declared name spans (free, no model); 'encoder' runs the configured "
+                             "encoder (ruBERT for ru).")
+    parser.add_argument("--details", action="store_true",
+                        help="With --identity, print every anonymized step and call.")
+    parser.add_argument("--output", default=None, help="With --identity, also write the table here.")
     args = parser.parse_args(argv)
+    if args.identity:
+        return _identity_main(args)
 
     cfg = load_config()
     opf_cfg = cfg.detector.opf

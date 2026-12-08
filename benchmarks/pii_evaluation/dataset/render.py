@@ -1038,8 +1038,12 @@ def _render_one(
     return query, fixtures
 
 
+# Hand-written cases outside the trilingual templates, loaded by their own module.
+_OWN_LOADER = {"identity.yaml"}  # dataset/identity.py
+
+
 def _scenario_files(scenarios_dir: Path) -> List[Path]:
-    return sorted(p for p in scenarios_dir.glob("*.yaml") if p.is_file())
+    return sorted(p for p in scenarios_dir.glob("*.yaml") if p.is_file() and p.name not in _OWN_LOADER)
 
 
 def _load_scenarios(scenarios_dir: Path) -> List[Mapping[str, Any]]:
