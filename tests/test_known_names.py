@@ -335,3 +335,60 @@ def test_every_case_form_two_namesakes_contest_shares_one_token_of_its_own(vault
     assert len(tokens) == 1
     ((shared,),) = tokens
     assert shared not in (petrovich, sergeevich)
+
+
+# Fourth review: a record never joins a token of its own made for an ambiguous mention
+
+
+class _Records:
+    def __init__(self, *names):
+        self.names = names
+
+    def detect(self, text):
+        found = []
+        for name in self.names:
+            at = text.find(name)
+            if at >= 0:
+                found.append(SimpleNamespace(detector="fake", start=at, end=at + len(name),
+                                             placeholder="[PERSON_NAME]", lemma=name.lower()))
+        return found
+
+
+def _two_people(vault, typed_first):
+    pii = PIIVirtualizer(vault, second_pass_detector=_Records("Александр Иванов", "Александра Иванова"),
+                         excluded_categories=[])
+    plain = _plain(vault)
+    (man,) = _tokens(pii.anonymize_structured("s", "Сотрудник: Александр Иванов"))
+    typed = None
+    if typed_first:
+        out = plain.anonymize_text("s", "найди александра иванова")
+        (typed,) = _tokens(out)
+        assert plain.rehydrate_text("s", out) == "найди александра иванова"
+    (woman,) = _tokens(pii.anonymize_structured("s", "Сотрудница: Александра Иванова"))
+    return plain, man, typed, woman
+
+
+@pytest.mark.parametrize("typed_first", [True, False], ids=["typed-first", "control"])
+def test_a_record_never_joins_a_token_of_its_own_typed_before_it(vault, typed_first):
+    plain, man, typed, woman = _two_people(vault, typed_first)
+    assert woman not in (man, typed)
+    for form in ("александре ивановой", "александрой ивановой", "александры ивановой"):
+        assert plain.anonymize_text("s", f"про {form}") == f"про {woman}"
+    (dative,) = _tokens(plain.anonymize_text("s", "про иванову александру"))
+    assert dative not in (man, woman)
+    if typed_first:
+        assert vault.resolve_token("s", typed) == "найди александра иванова".split(" ", 1)[1]
+
+
+def test_a_record_never_joins_a_token_two_namesakes_contest(vault):
+    pii = PIIVirtualizer(vault, second_pass_detector=_Records("Сидоров Иван Петрович", "Сидоров Иван Сергеевич",
+                                                              "Сидоров Иван Андреевич"),
+                         excluded_categories=[])
+    plain = _plain(vault)
+    pii.anonymize_structured("s", ["Сидоров Иван Петрович", "Сидоров Иван Сергеевич"])
+    out = plain.anonymize_text("s", "передай ивану сидорову")
+    (contested,) = _tokens(out)
+    (third,) = _tokens(pii.anonymize_structured("s", "Новый: Сидоров Иван Андреевич"))
+    assert third != contested
+    assert plain.rehydrate_text("s", out) == "передай ивану сидорову"
+    assert plain.anonymize_text("s", "про иваном сидоровым андреевичем") == f"про {third}"

@@ -51,7 +51,7 @@ def test_known_limits_are_reported_not_hidden(report):
 
 def test_the_bucket_runs_through_the_paid_driver_and_leaves_the_others_alone():
     queries = load_identity_bucket()
-    assert len(queries) == len(load_identity_cases()) == 19
+    assert len(queries) == len(load_identity_cases()) == 20
     assert all(q.bucket == "identity" and q.available_tools == IDENTITY_QUERY_TOOLS for q in queries)
     assert all(q.expected_tool_calls for q in queries)
     assert not [q for q in load_dataset() if q.bucket == "identity"]

@@ -176,7 +176,9 @@ person the session already holds is caught there without it:
    «иваном сидоровым» with two namesakes known), which restores in the first
    form typed. It never counts as a record, even when its text reads as a
    nominative («роман волкова»), so the real person's later forms still find
-   him. A window that fits no record is left alone. Only words whose first three letters match a case form of a known
+   him; and a record never joins it, by its forms or by its exact words, so
+   «Александра Иванова» arriving after «найди александра иванова» gets a
+   token of its own. A window that fits no record is left alone. Only words whose first three letters match a case form of a known
    record word are parsed. Without pymorphy3 this rule is off.
 
 Rule 2 runs before rule 1, longest window first, so a stored two-word form
@@ -221,6 +223,11 @@ lines that put a staff member's first-name and surname forms side by side.
   волкову»), then gets one token of its own in any letter case; his other
   forms («романом волковым») stay his. In lowercase with the detector off it
   splits nothing.
+- A mention typed before the person's record was known, in a form that
+  another known person's rules refuse («найди александра иванова» with only
+  Александр Иванов known), keeps a token of its own and is not joined to the
+  record that arrives later: it may have meant him. The record that arrives
+  («Александра Иванова») gets a token of its own, and her later forms find it.
 - A form stored for one person before a second person it fits became known
   keeps the first person's token: «иванову александру» typed while only he is
   known stays his after Александра Иванова appears.

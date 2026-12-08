@@ -128,7 +128,7 @@ def load_identity_cases(path: Path = IDENTITY_YAML) -> Tuple[IdentityCase, ...]:
         for raw in entry["steps"]:
             if "user" in raw:
                 steps.append(Step("user", text=raw["user"], mentions=_mentions(raw.get("mentions")),
-                                  detect=tuple(raw["detect"]) if raw.get("detect") else None,
+                                  detect=tuple(raw["detect"]) if "detect" in raw else None,
                                   detect_phone=tuple(raw.get("detect_phone") or ())))
             elif "tool" in raw:
                 steps.append(Step("tool", tool=raw["tool"], list_id=raw["list"]))

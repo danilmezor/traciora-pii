@@ -163,7 +163,8 @@ class PIIVirtualizer:
         # name («полозову ивану ренатовичу») and leave the rest as text.
         text = self._replace_known_name_forms(session_scope_key, text, exempt, learn=learn)
         token_spans = [match.span() for match, _ in _protected_refs(text, lambda: known)]
-        return matcher.replace(text, _exempt_spans(text, exempt), token_spans, deferred)
+        fresh = self._name_index(session_scope_key).fresh_nominatives if deferred is not None else frozenset()
+        return matcher.replace(text, _exempt_spans(text, exempt), token_spans, deferred, fresh)
 
     def _replace_known_name_forms(self, scope: str, text: str, exempt: re.Pattern | None,
                                   *, learn: bool = True) -> str:
@@ -499,6 +500,10 @@ class PIIVirtualizer:
         # a woman's old lemma can read as a man's sorted words.
         key = "name:" + name_key(words)
         token = self._vault.find_token(scope, "[PERSON_NAME]", key)
+        if token is not None and index.fresh.get(token) and name_reads_nominative(words):
+            token = None  # see candidates(): a record never joins such a token
+            key = f"name:{name_key(words)}#record"
+            token = self._vault.find_token(scope, "[PERSON_NAME]", key)
         if token is None:
             candidates = [t for t in index.candidates(words) if t not in contested]
             if len(candidates) == 1:
@@ -712,6 +717,7 @@ class _NameIndex:
         self.prefixes: set[str] = set()       # first three folded letters of a record word's forms
         self.stored: dict[str, str] = {}      # a stored form of two or more words, lowercase -> its token
         self.fresh: dict[str, bool] = {}      # token -> made by rule 2 as a person of its own (never a record)
+        self.fresh_nominatives: set[str] = set()  # such a token's forms that read as a nominative, lowercase
         self._ordinary: dict[str, bool] = {}  # word -> it has an ordinary, non-name reading
 
     def extend(self, known: KnownValues, source_of: Callable[[str], str | None] | None = None) -> None:
@@ -719,13 +725,16 @@ class _NameIndex:
             if value.pii_type != "[PERSON_NAME]" or (value.ref_token, value.raw_value) in self._seen:
                 continue
             self._seen.add((value.ref_token, value.raw_value))
+            self._is_fresh(value.ref_token, source_of)
             words = name_forms(value.raw_value, _cache=self.words)
             if not words:
                 continue
             self.names.setdefault(value.ref_token, []).append(words)
             if len(words) >= 2:
                 self.stored.setdefault(_name_text_key(value.raw_value), value.ref_token)
-            if name_reads_nominative(words) and not self._is_fresh(value.ref_token, source_of):
+            if name_reads_nominative(words) and self.fresh[value.ref_token]:
+                self.fresh_nominatives.add(_name_text_key(value.raw_value))
+            elif name_reads_nominative(words):
                 self.records.setdefault(value.ref_token, []).append(words)
                 if len(words) >= 2 and all(len(word.folded) > 1 for word in words):
                     self.window_tokens.add(value.ref_token)
@@ -826,6 +835,10 @@ class _NameIndex:
         """
         found = [token for token in sorted(self._near(words)) if self.fits(words, token)]
         found = [token for token in found if token in self.records or not self._claimed(token)]
+        if name_reads_nominative(words):
+            # A record never joins a person of its own made for an ambiguous
+            # mention: that mention may have meant someone else.
+            found = [token for token in found if not self.fresh.get(token)]
         if len(found) > 1:
             with_record = [token for token in found if token in self.records]
             if len(with_record) == 1:
@@ -1141,14 +1154,18 @@ class _KnownValueMatcher:
         return cls(pattern, folded, exact, names, frozenset(lone))
 
     def replace(self, text: str, exempt: list[tuple[int, int]], token_spans: list[tuple[int, int]],
-                deferred: list | None = None) -> str:
+                deferred: list | None = None, fresh: set[str] | frozenset[str] = frozenset()) -> str:
         """Each known value in *text* becomes its token.
 
         With *deferred* given, a one-word name standing next to a capitalised word
         is left alone and noted there: it may be part of a full name the detector
         is about to find («Кондратьев» in «Кондратьев Елисей Фомич»), which must
         get its own token rather than be cut. The caller runs the pass again
-        after the detector, without *deferred*.
+        after the detector, without *deferred*. So is a fully capitalised full
+        name that reads as a nominative and is a form of a person of its own the
+        known-value pass made for an ambiguous mention (*fresh*): written so, it
+        is a record the detector must decide («Александра Иванова» after «найди
+        александра иванова»).
         """
         token_starts = [start for start, _ in token_spans]
         parts: list[str] = []
@@ -1169,6 +1186,10 @@ class _KnownValueMatcher:
                 continue
             if (deferred is not None and _significant(span) in self._lone
                     and (_TITLE_WORD_AFTER.match(text, end) or _TITLE_WORD_BEFORE.search(text, 0, start))):
+                deferred.append((start, end))
+                continue
+            if deferred is not None and _name_text_key(span) in fresh and all(
+                    word.istitle() for word in _NAME_WORD_RE.findall(span)):
                 deferred.append((start, end))
                 continue
             parts.append(text[pos:start])

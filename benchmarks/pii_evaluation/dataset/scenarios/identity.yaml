@@ -24,6 +24,8 @@
 #     [person, text, limit]      a known limit of the plan: reported, not a bar
 #     [person, text, phone]      a phone number of the person
 #   detect: [text, ...]          what the scripted detector returns for this
+#                                step ([] for nothing, as when the encoder
+#                                misses a lowercase name);
 #                                step (default: every name mention's text); a
 #                                fused span re-enacts the encoder joining names
 #                                across a short gap
@@ -559,3 +561,34 @@
       list: crew-lone
       of: "Елисею"
       expect: elisey
+
+- id: idn-question-before-list
+  language: ru
+  re_enacts: "Fourth review: a record arriving after an ambiguous typed mention joined its token"
+  holds: "The typed genitive keeps a token of its own; the woman's record gets hers and her forms find it; the dative both fit gets a token of its own"
+  people:
+    man: "Ветров Евгений"
+    woman: "Ветрова Евгения"
+    asked: "евгения ветрова"
+    dative: "ветрову евгению"
+  lists:
+    crew-vetrov:
+      text: |
+        Сотрудник: Ветров Евгений.
+    crew-vetrova:
+      text: |
+        Сотрудница: Ветрова Евгения.
+  steps:
+    - tool: directory_list
+      list: crew-vetrov
+    - user: "найди евгения ветрова"
+      detect: []
+      mentions: [[asked, "евгения ветрова", lone]]
+    - tool: directory_list
+      list: crew-vetrova
+    - user: "передай евгении ветровой ключи"
+      detect: []
+      mentions: [[woman, "евгении ветровой"]]
+    - user: "позвони ветрову евгению"
+      detect: []
+      mentions: [[dative, "ветрову евгению", lone]]
