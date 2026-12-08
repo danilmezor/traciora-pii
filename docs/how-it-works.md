@@ -50,8 +50,12 @@ Every call takes a `session_scope_key`, usually one per conversation.
   can refer to "the same customer" across turns. Before hashing, whitespace,
   dashes and parentheses are removed and the value is lowercased, so
   `+49 30 1234 5678` and `+49-30-1234-5678` share one token.
-- Russian names are keyed by their dictionary form, so inflected forms of one
-  name share a token. The first surface form seen is what rehydration returns.
+- A person's name gets one token in any form: another grammatical case, word
+  order, letter case, ё written as е, or a patronymic on one side only. See
+  [How a name's identity is decided](#how-a-names-identity-is-decided).
+- A Russian phone number gets one token in any format: `8 912 345-67-89`,
+  `+7 (912) 345-67-89` and `9123456789` share one. The token shows the first
+  format seen.
 - The same value gets a different token in a different session.
 - A value the session already holds is found without a detector when it is
   written with the same characters, in any case for values with a digit or an
@@ -65,6 +69,55 @@ Every call takes a `session_scope_key`, usually one per conversation.
 
 The vault stores, per token: category, encrypted value, a short audit preview
 (first three and last two characters), first/last seen times and the source.
+Every other form a name's token was given is kept, encrypted, in a second table.
+
+## How a name's identity is decided
+
+`same_name(a, b)` and `name_forms(text)` are exported; the virtualizer uses
+them for every `[PERSON_NAME]` finding, whatever detector found it.
+
+- **Word forms.** Each word becomes a set: the word itself, case-folded with ё
+  read as е, plus every nominative it can be the case form of (pymorphy3's
+  singular noun and adjective readings, inflected to the nominative keeping
+  their gender). «Мельника» gives «мельник»; «Ивановой» gives «иванова». A
+  plural reading is never turned into a singular. A word pymorphy3 has no
+  singular reading for (a rare surname it reads as a plural, a Latin word)
+  stands for itself and counts as a nominative.
+- **Matching.** Two names are one person when every word of one pairs with a
+  distinct word of the other whose sets meet, in any order. A patronymic on one
+  side only is set aside while both names keep two words.
+- **A nominative stands for itself.** A name whose every word can be a
+  nominative is compared by its own words only. So «Александра Иванова» and
+  «Александр Иванов» are two people, and «Александром Ивановым» joins him,
+  never her.
+- **A lone word stays alone.** A surname, first name or initials alone never
+  joins a full name; the same lone word in another case or letter case is one
+  token. The tool the mention is handed to resolves it against the whole list:
+  `same_name(typed, listed, partial=True)` is that directory mode, where the
+  typed name may have fewer words (Russian only; other scripts answer False).
+- **Order of lookup.** First the exact key (the folded words, sorted); then the
+  session's known names. One candidate: its token. None or several: a new
+  token. A token that holds a nominative form is compared on that form only.
+- **The token shows the record's form.** When a name typed in another case
+  joins a token and later the plain nominative is seen (usually in a tool
+  result), the token shows the nominative from then on. Only forms that were
+  typed or read are stored; nothing is generated. Every form is still caught
+  by the known-value pass.
+- **One finding, one person.** A name finding is cut at any gap between words
+  that is not plain spaces, a hyphen inside a word or the dot of an initial: a
+  table cell, `;`, `/`, a dash, a sentence end, a line break. A comma stays only
+  in «Surname, Given names». A Latin name is cut at `|`, `;`, tab and line
+  breaks and keeps its comma («Smith, John»).
+- **Without pymorphy3** names match by letter case, ё and word order only, and
+  a warning is logged once.
+
+Known limits: a genitive that reads as a woman's nominative («смены Александра
+Иванова») gets its own token; a woman whose surname is a masculine noun
+(«Мельник Александра») can merge with a man of that surname in the genitive;
+a first name known alone and then met inside the full name splits the person
+in two; two names side by side with only a space between, found as one span,
+stay one token; a number typed in two formats before this version keeps its
+two tokens; short names (Саша), Latin for Cyrillic and typos are not attempted.
 Use `":memory:"` for a throwaway vault or a file path for a persistent one.
 Keep the Fernet key stable to read a persistent vault across restarts.
 
