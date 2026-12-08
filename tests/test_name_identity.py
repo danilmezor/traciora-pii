@@ -187,7 +187,8 @@ def test_a_site_name_cut_from_a_finding_stays_text(vault):
 def test_every_letter_case_form_is_stored_and_caught_with_the_detector_off(vault):
     forms = ["Полозов Игнат", "ПОЛОЗОВ ИГНАТ", "полозов игнат"]
     virtualizer = _virtualizer(vault, *forms)
-    (token,) = {t for form in forms for t in _tokens(virtualizer.anonymize_text("s", f"про {form} тут"))}
+    # One text, so the detector, not the known-value pass, meets every form.
+    (token,) = set(_tokens(virtualizer.anonymize_text("s", "про " + ", потом ".join(forms) + " тут")))
     assert {v.raw_value for v in vault.known_values("s").values} == set(forms)
     plain = PIIVirtualizer(vault, excluded_categories=[])
     for form in forms:

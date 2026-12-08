@@ -1,0 +1,182 @@
+"""A known person's full name is caught by the known-value pass, with no detector.
+
+Rule 1: a stored name of two or more words matches in any letter case.
+Rule 2: another case form of a known record (a plain-nominative full name)
+matches when it is written all in lowercase or all in capitals, fits exactly
+one known person, and has at least one word with no ordinary reading.
+
+Every name is made up.
+"""
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+
+import pymorphy3  # noqa: F401  (rule 2 needs it; without it these tests must fail, not skip)
+import pytest
+from cryptography.fernet import Fernet
+
+from traciora_pii.pii_vault import REF_TOKEN_PATTERN, PIIVaultStore
+from traciora_pii.pii_virtualizer import PIIVirtualizer
+
+
+@pytest.fixture()
+def vault(tmp_path):
+    v = PIIVaultStore(db_path=tmp_path / "vault.db", encryption_key=Fernet.generate_key())
+    v.open_session("s")
+    yield v
+    v.close()
+
+
+def _record(vault, name):
+    return vault.get_or_create_token("s", "[PERSON_NAME]", name, normalization_key="name:" + name.lower())
+
+
+def _plain(vault, **kwargs):
+    return PIIVirtualizer(vault, excluded_categories=[], **kwargs)
+
+
+def _tokens(text):
+    return REF_TOKEN_PATTERN.findall(text)
+
+
+# (record, another case form in its own letters) — six people of different shapes
+PEOPLE = [
+    ("Сухомлинов Александр", "сухомлиновым александром"),        # rare -ов surname pymorphy3 reads as a plural
+    ("Шевченко Ярослав", "ярославу шевченко"),                   # undeclinable surname, a pure-name first name
+    ("Мельник Остап", "остапу мельнику"),                        # ordinary-word surname, a pure-name first name
+    ("Кондратьев Елисей Фомич", "кондратьеву елисею"),           # three words, met without the patronymic
+    ("Дерюгина Ксения Павловна", "дерюгиной ксении павловне"),   # a woman, all three words
+    ("Тюльпанов Глеб Аркадьевич", "тюльпанову глебу аркадьевичу"),
+]
+
+
+@pytest.mark.parametrize("record", [record for record, _ in PEOPLE])
+@pytest.mark.parametrize("letter_case", [str.lower, str.upper])
+def test_rule_1_the_records_own_words_in_another_letter_case_are_caught(vault, record, letter_case):
+    token = _record(vault, record)
+    assert _plain(vault).anonymize_text("s", f"где {letter_case(record)}?") == f"где {token}?"
+
+
+@pytest.mark.parametrize(("record", "form"), PEOPLE)
+@pytest.mark.parametrize("letter_case", [str.lower, str.upper])
+def test_rule_2_another_case_form_in_lowercase_or_capitals_is_caught(vault, record, form, letter_case):
+    token = _record(vault, record)
+    written = letter_case(form)
+    assert _plain(vault).anonymize_text("s", f"смены для {written} нет") == f"смены для {token} нет"
+    # The form is kept: the token holds it from now on, and still shows the record.
+    assert written in {v.raw_value for v in vault.known_values("s").values}
+    assert vault.resolve_token("s", token) == record
+
+
+def test_a_phrase_of_ordinary_words_in_the_form_of_a_known_person_is_left_alone(vault):
+    _record(vault, "Белая Роза")  # both words are also ordinary words
+    text = "купи белую розу и белой розы ещё"
+    assert _plain(vault).anonymize_text("s", text) == text
+
+
+def test_a_mixed_case_window_is_left_to_the_detector(vault):
+    _record(vault, "Мельник Остап")
+    text = "передай Остапу мельнику"
+    assert _plain(vault).anonymize_text("s", text) == text
+
+
+def test_a_window_that_fits_two_known_people_is_left_alone(vault):
+    _record(vault, "Полозов Иван Глебович")
+    _record(vault, "Полозов Иван Ренатович")
+    text = "передай ивану полозову ключи"
+    assert _plain(vault).anonymize_text("s", text) == text
+
+
+def test_a_window_touching_a_token_or_a_site_name_is_left_alone(vault):
+    _record(vault, "Мельник Остап")
+    other = vault.get_or_create_token("s", "[PHONE]", "+7 912 555 01 47")
+    glued = f"{other}остапу мельнику"
+    assert _plain(vault).anonymize_text("s", glued) == glued
+    _record(vault, "Ромашкин Остап")
+    text = "кафе остапу ромашкину"
+    exempt = _plain(vault, exempt_values=lambda: ["остапу ромашкину"])
+    assert exempt.anonymize_text("s", text) == text
+
+
+def test_a_known_first_name_alone_in_lowercase_prose_is_left_alone(vault):
+    _record(vault, "Мельник Остап")
+    vault.get_or_create_token("s", "[PERSON_NAME]", "Роза")
+    text = "остап придёт, роза завяла"
+    assert _plain(vault).anonymize_text("s", text) == text
+
+
+def test_a_genitive_that_reads_as_a_womans_nominative_is_not_the_man(vault):
+    _record(vault, "Лаптев Евгений")
+    text = "смены евгения лаптева нет"
+    assert _plain(vault).anonymize_text("s", text) == text
+
+
+def test_known_false_alarm_a_street_named_after_someone_on_the_list(vault):
+    # Documents a known false alarm: «Вера Лебедева» is staff, and a lowercase
+    # street named after a namesake reads as her name in the genitive.
+    token = _record(vault, "Лебедева Вера")
+    assert _plain(vault).anonymize_text("s", "улица веры лебедевой, 5") == f"улица {token}, 5"
+
+
+def test_known_false_alarm_an_ordinary_phrase_equal_to_a_record_in_lowercase(vault):
+    # Documents a known false alarm of rule 1: the record's own words in another
+    # letter case are caught even when both are ordinary words.
+    token = _record(vault, "Белая Роза")
+    assert _plain(vault).anonymize_text("s", "купи белая роза") == f"купи {token}"
+
+
+class _Names:
+    def __init__(self, *names):
+        self.names = names
+
+    def detect(self, text):
+        return [SimpleNamespace(detector="fake", start=text.index(n), end=text.index(n) + len(n),
+                                placeholder="[PERSON_NAME]", lemma=n.lower()) for n in self.names if n in text]
+
+
+def test_with_the_detector_on_marked_text_gives_the_same_tokens(vault):
+    record, typed, lowered = "Мельник Остап", "Остапу Мельнику", "остапу мельнику"
+    virtualizer = PIIVirtualizer(vault, second_pass_detector=_Names(record, typed, lowered), excluded_categories=[])
+    (token,) = _tokens(virtualizer.anonymize_structured("s", f"Сотрудник: {record}, склад"))
+    out = virtualizer.anonymize_text("s", f"передай {typed} и {lowered} ключи")
+    assert out == f"передай {token} и {token} ключи"
+    original = f"Сотрудник: {record}, склад"
+    assert virtualizer.rehydrate_text("s", virtualizer.anonymize_text("s", original)) == original
+
+
+def test_twenty_thousand_characters_against_a_thousand_known_names_stay_fast(vault):
+    surnames = ["Полозов", "Сазонов", "Тюлькин", "Бортников", "Лаптев", "Кожемякин", "Гусятников", "Соболев",
+                "Пестряков", "Тюльпанов", "Колокольцев", "Дерюгин", "Лазарев", "Кондратьев", "Сыромятников",
+                "Брыкалов", "Зюзюкин", "Самойлов", "Ветлугин", "Чаусов", "Ермолин", "Голубев", "Щеглов",
+                "Дроздов", "Сорокин", "Грачёв", "Снегирёв", "Чижов", "Воронцов", "Филинов", "Кречетов",
+                "Соколов", "Шелудяков", "Ширяев", "Мухаметзянов", "Карасёв", "Журавлёв", "Островский",
+                "Рябинин", "Кукушкин"]
+    firsts = ["Глеб", "Остап", "Елисей", "Савелий", "Тимофей", "Ренат", "Игнат", "Марат", "Лев", "Зиновий",
+              "Артемий", "Пётр", "Фома", "Яков", "Демид", "Мирон", "Прохор", "Ефим", "Тарас", "Влас",
+              "Кузьма", "Ипполит", "Аким", "Герман", "Родион"]
+    for s in surnames:
+        for f in firsts:
+            _record(vault, f"{s} {f}")
+    filler = "сегодня на складе приняли товар и проверили накладные по смене "
+    text = (filler * 400)[:19_000] + " передай полозову глебу и ГУСЯТНИКОВУ ОСТАПУ ключи"
+    virtualizer = _plain(vault)
+    started = time.perf_counter()
+    out = virtualizer.anonymize_text("s", text)
+    elapsed = time.perf_counter() - started
+    assert len(text) >= 19_000 and len(_tokens(out)) == 2
+    assert elapsed < 20, elapsed
+
+
+def test_without_pymorphy3_rule_1_still_works_and_rule_2_is_off(vault, monkeypatch, caplog):
+    from traciora_pii import _detector_common
+
+    monkeypatch.setattr(_detector_common, "_get_morph", lambda: None)
+    monkeypatch.setattr(_detector_common, "_morph_warned", False)
+    token = _record(vault, "Мельник Остап")
+    plain = _plain(vault)
+    assert plain.anonymize_text("s", "где мельник остап?") == f"где {token}?"
+    with caplog.at_level("WARNING"):
+        assert plain.anonymize_text("s", "передай остапу мельнику") == "передай остапу мельнику"
+        plain.anonymize_text("s", "передай остапу мельнику")
+    assert sum("pymorphy3 is not installed" in r.message for r in caplog.records) == 1

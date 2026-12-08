@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable, Iterator
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
-from ._detector_common import NameWord, name_forms, name_key, name_reads_nominative, same_name
+from ._detector_common import NameWord, _fold, name_forms, name_key, name_reads_nominative, same_name
 from ._latency import time_detector
 from .pii import _uuid_spans, _without_refs, PIIFinding, detect_pii
 from .pii_leak_guard import extract_strings
@@ -147,7 +147,67 @@ class PIIVirtualizer:
         if matcher is None:
             return text
         token_spans = [match.span() for match, _ in _protected_refs(text, lambda: known)]
-        return matcher.replace(text, _exempt_spans(text, exempt), token_spans)
+        text = matcher.replace(text, _exempt_spans(text, exempt), token_spans)
+        return self._replace_known_name_forms(session_scope_key, text, exempt)
+
+    def _replace_known_name_forms(self, scope: str, text: str, exempt: re.Pattern | None) -> str:
+        """Another case form of a known full name, written all in lowercase or all in
+        capitals, becomes that person's token (the detector misses such text).
+
+        A window is exactly as many adjacent words as a known record has (one fewer
+        when the record has a patronymic), separated by plain spaces only. It is that
+        person when it fits exactly one record under the vault's rule and at least one
+        of its words has no ordinary, non-name reading; a phrase of ordinary words is
+        left to the detector. Existing tokens and site names are left alone. The
+        matched text is kept as a form of the token.
+        """
+        index = self._name_index(scope)
+        if not index.window_lengths:
+            return text
+        from ._detector_common import _get_morph, _warn_no_morph
+
+        morph = _get_morph()
+        if morph is None:
+            _warn_no_morph()
+            return text
+        read_known = partial(self._vault.known_values, scope)
+        blocked = sorted([match.span() for match, _ in _protected_refs(text, read_known)]
+                         + _exempt_spans(text, exempt))
+        runs: list[list[re.Match]] = []
+        previous = None
+        for word in _NAME_WORD_RE.finditer(text):
+            if any(word.start() < right and left < word.end() for left, right in blocked):
+                previous = None
+                continue
+            if previous is not None and _SPACES_RE.fullmatch(text, previous.end(), word.start()):
+                runs[-1].append(word)
+            else:
+                runs.append([word])
+            previous = word
+        lengths = sorted(index.window_lengths, reverse=True)
+        found: list[tuple[int, int, str]] = []
+        for run in runs:
+            i = 0
+            while i < len(run):
+                for n in lengths:
+                    if i + n <= len(run):
+                        token = index.window_token(text, run[i:i + n], morph)
+                        if token is not None:
+                            found.append((run[i].start(), run[i + n - 1].end(), token))
+                            i += n
+                            break
+                else:
+                    i += 1
+        if not found:
+            return text
+        parts, pos = [], 0
+        with self._vault.batch():
+            for start, end, token in found:
+                self._vault.add_form(scope, token, text[start:end], source="anonymize-known")
+                parts += [text[pos:start], token]
+                pos = end
+        parts.append(text[pos:])
+        return "".join(parts)
 
     def anonymize_text(self, session_scope_key: str, text: str) -> str:
         """Replace raw PII spans in *text* with deterministic ref tokens.
@@ -523,6 +583,11 @@ class _NameIndex:
         self.names: dict[str, list[tuple[NameWord, ...]]] = {}    # token -> parsed forms
         self.records: dict[str, list[tuple[NameWord, ...]]] = {}  # token -> its plain-nominative forms
         self._seen: set[tuple[str, str]] = set()
+        # Known-value pass, rule 2: records of two or more words, what a window may be.
+        self.window_tokens: set[str] = set()
+        self.window_lengths: set[int] = set()
+        self.prefixes: set[str] = set()       # first three folded letters of a record word's forms
+        self._ordinary: dict[str, bool] = {}  # word -> it has an ordinary, non-name reading
 
     def extend(self, known: KnownValues) -> None:
         for value in known.values[self.consumed:]:
@@ -535,6 +600,12 @@ class _NameIndex:
             self.names.setdefault(value.ref_token, []).append(words)
             if name_reads_nominative(words):
                 self.records.setdefault(value.ref_token, []).append(words)
+                if len(words) >= 2 and all(len(word.folded) > 1 for word in words):
+                    self.window_tokens.add(value.ref_token)
+                    self.window_lengths.add(len(words))
+                    if any(word.patronymic for word in words) and len(words) >= 3:
+                        self.window_lengths.add(len(words) - 1)
+                    self.prefixes.update(form[:3] for word in words for form in word.forms)
             for word in words:
                 for form in word.forms:
                     self.by_form.setdefault(form, set()).add(value.ref_token)
@@ -567,6 +638,29 @@ class _NameIndex:
         near.discard(token)
         return any(all(self.fits(record, token) for record in self.records[other])
                    for other in near if other in self.records)
+
+    def window_token(self, text: str, window: list[re.Match], morph) -> str | None:
+        """The one known record a window of lowercase or capital words names, or None."""
+        written = [word.group() for word in window]
+        if not (all(w.islower() for w in written) or all(w.isupper() for w in written)):
+            return None  # mixed case stays with the detector
+        if not all(_fold(w)[:3] in self.prefixes for w in written):
+            return None
+        words = name_forms(text[window[0].start():window[-1].end()], _cache=self.words)
+        if len(words) != len(window) or all(self._has_ordinary_reading(w, morph) for w in written):
+            return None
+        found = [token for token in self._near(words) if token in self.window_tokens and self.fits(words, token)]
+        return found[0] if len(found) == 1 else None
+
+    def _has_ordinary_reading(self, word: str, morph) -> bool:
+        folded = _fold(word)
+        known = self._ordinary.get(folded)
+        if known is None:
+            known = self._ordinary[folded] = any(
+                parsed.is_known and parsed.tag.POS is not None
+                and not parsed.tag.grammemes & {"Name", "Surn", "Patr"}
+                for parsed in morph.parse(folded))
+        return known
 
     def candidates(self, words: tuple[NameWord, ...]) -> list[str]:
         """Tokens whose person *words* name (see :meth:`fits`).
@@ -785,10 +879,12 @@ def _trie_pattern(values: Iterable[str]) -> str:
 class _KnownValueMatcher:
     """One compiled pattern over a session's known values."""
 
-    def __init__(self, pattern: re.Pattern, folded: dict[str, str], exact: dict[str, str]):
+    def __init__(self, pattern: re.Pattern, folded: dict[str, str], exact: dict[str, str],
+                 names: dict[str, str]):
         self._pattern = pattern
         self._folded = folded  # vault-normalized value -> token
         self._exact = exact    # significant characters -> token
+        self._names = names    # a full name of two or more words, vault-normalized -> token
 
     @classmethod
     def build(cls, values: Iterable[KnownValue], excluded_categories) -> _KnownValueMatcher | None:
@@ -796,6 +892,7 @@ class _KnownValueMatcher:
 
         folded: dict[str, str] = {}
         exact: dict[str, str] = {}
+        names: dict[str, str] = {}
         # Oldest first: when two tokens share a value, the first one wins.
         for value in values:
             if category_is_excluded(value.pii_type, excluded_categories):
@@ -806,19 +903,25 @@ class _KnownValueMatcher:
                 continue
             if "@" in significant or any(c.isdigit() for c in significant):
                 folded.setdefault(_normalize_value(raw), value.ref_token)
+            elif value.pii_type == "[PERSON_NAME]" and len(_NAME_WORD_RE.findall(raw)) >= 2:
+                # A full name in any letter case: «ИВАНОВ ИВАН», «иванов иван».
+                names.setdefault(_normalize_value(raw), value.ref_token)
             else:
+                # One word keeps its case: a lowercase common word that is also a
+                # first name never becomes a person.
                 exact.setdefault(significant, value.ref_token)
-        if not folded and not exact:
+        if not folded and not exact and not names:
             return None
         union = "|".join(
             ([f"(?i:{_trie_pattern(folded)})"] if folded else [])
             + ([_trie_pattern(exact)] if exact else [])
+            + ([f"(?i:{_trie_pattern(names)})"] if names else [])
         )
         # Compiled outside re's module cache: that cache is process-wide, would
         # keep up to 512 of these large patterns, and with them the session's
         # raw values after the session is closed.
         pattern = _compile_uncached(f"{_KNOWN_LEFT}(?:{union}){_KNOWN_RIGHT}", 0)
-        return cls(pattern, folded, exact)
+        return cls(pattern, folded, exact, names)
 
     def replace(self, text: str, exempt: list[tuple[int, int]], token_spans: list[tuple[int, int]]) -> str:
         token_starts = [start for start, _ in token_spans]
@@ -834,7 +937,8 @@ class _KnownValueMatcher:
             if _inside_exemption(start, end, exempt):
                 continue
             span = match.group()
-            token = self._folded.get(_normalize_value(span)) or self._exact.get(_significant(span))
+            token = (self._folded.get(_normalize_value(span)) or self._exact.get(_significant(span))
+                     or self._names.get(_normalize_value(span)))
             if token is None:
                 continue
             parts.append(text[pos:start])
