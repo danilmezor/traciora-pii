@@ -135,7 +135,7 @@ def _expand(text: str, own: Dict[str, str], foreign: Dict[str, str]) -> str:
         token = table[value]
         ident = token.split(":", 1)[1]
         return {"tok": token, "foreign": token, "bare": ident, "foreignbare": ident, "hex": ident.split("_", 1)[1],
-                "as": f"{prefix}{ident}"}[kind]
+                "as": f"{prefix}{ident}", "ashex": f"{prefix}{ident.split('_', 1)[1]}"}[kind]
     return TEMPLATE.sub(put, text)
 
 
@@ -337,6 +337,29 @@ def _replay_input(virt, vault, scope: str, item: TraceInput, scripted: Optional[
                 status = f"refused: {exc}" if named else f"not delivered: {exc}"
                 seen.writes.append(WriteSeen(write.id, write.where, written, "", status, named))
                 continue
+        if write.restored_as is not None:
+            # A limit: the restore's exact output is recorded, whatever it leaves.
+            ok = restored == _expand(write.restored_as, own, foreign)
+            seen.writes.append(WriteSeen(write.id, write.where, written, restored,
+                                         "restored as recorded" if ok else "restored otherwise", ok))
+            continue
+        if write.shapes is not None:
+            # What the restore cannot resolve is left, and the shape check must name each piece,
+            # in order, and nothing else: a store's write gate refuses on it.
+            reported = [shape.text for shape in virt.token_shapes(scope, written)]
+            expected = [_expand(text, own, foreign) for text in write.shapes]
+            missing = [v for v in write.restores if v not in restored]
+            ok = reported == expected and not missing
+            status = "shapes reported" if ok else (f"shapes differ: {reported}" if reported != expected
+                                                   else "wrong value")
+            seen.writes.append(WriteSeen(write.id, write.where, written, restored, status, ok))
+            continue
+        if write.unchanged:
+            # An id no session issued, or one written where it cannot be a token: never touched.
+            ok = restored == written
+            seen.writes.append(WriteSeen(write.id, write.where, written, restored,
+                                         "kept as written" if ok else "changed", ok))
+            continue
         idents = {tok.rsplit("_", 1)[1] for tok in own.values()}
         left = [h for h in idents if h in restored]
         missing = [v for v in write.restores if v not in restored]

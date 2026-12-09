@@ -173,8 +173,9 @@ def test_only_standalone_session_ids_rehydrate_at_every_split(vault, virtualizer
     bare = ref.split(":")[1]
     text = (f"Use {bare}, {ref} and ({bare}). Keep xx_{bare}, {bare}f, "
             f"x_ref:{bare} and pe_bad0bad0. Final {bare}")
+    # x_ref: is an invented category before an id this session issued: it restores.
     expected = (f"Use Alex, Alex and (Alex). Keep xx_{bare}, {bare}f, "
-                f"x_ref:{bare} and pe_bad0bad0. Final Alex")
+                f"Alex and pe_bad0bad0. Final Alex")
     assert virtualizer.rehydrate_text(scope, text) == expected
     for split in range(len(text) + 1):
         stream = StreamingRefRehydrator(virtualizer, scope)

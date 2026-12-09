@@ -13,6 +13,7 @@ from benchmarks.pii_evaluation.dataset import load_dataset
 from benchmarks.pii_evaluation.dataset.trace_cases import TraceCase, TraceInput, Write, load_trace_cases
 from benchmarks.pii_evaluation.run_trace_cases import (
     _broken,
+    _expand,
     class_value,
     markdown,
     replay_all,
@@ -33,7 +34,8 @@ def test_every_case_id_carries_its_list_letter_and_number():
     numbers = {c.number for c in cases}
     assert {"A1", "A2", "A3", "A4", "A5", "A6", "A7", "A14", "A15", "A16", "A17",
             "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B16", "B17", "B21", "B22",
-            "C1", "C1b", "C2", "C3", "C4", "C5", "C6", "C10"} == numbers
+            "B13", "B15", "C1", "C1b", "C2", "C3", "C4", "C4b", "C4c", "C5", "C6", "C6b", "C6c", "C10",
+            "C10b", "C10c"} == numbers
 
 
 def test_the_trace_cases_stay_out_of_the_trilingual_suite():
@@ -84,10 +86,12 @@ def test_overlapping_stand_in_spans_reach_the_library_as_declared():
     # C1b extension: typed spans at offsets, overlaps kept. Whatever the library does with
     # them, the harness must report a cut token or a broken restore, never pass it silently.
     case = _case(TraceInput("01", "transcript", text="Анны Сергеевой 27, бокс 2", keep=("бокс 2",),
-                            spans=(("[PERSON_NAME]", 0, 19), ("[STREET_ADDRESS]", 4, 22))))
+                            spans=(("[PERSON_NAME]", 0, 19), ("[STREET_ADDRESS]", 4, 17))))
     item = replay_case(case, "scripted").inputs[0]
     whole = not _broken(item.anonymized)
     assert item.ok == (whole and not item.problems)
+    # The library merges overlapping findings: the token stays whole.
+    assert whole and not any("broken" in p for p in item.problems)
 
 
 def test_a_span_crossing_a_cell_is_reported():
@@ -107,11 +111,34 @@ def test_model_written_forms_are_scored_per_form():
     case = _case(TraceInput("01", "answer", writes=(
         Write("a", "answer", "Ответьте {{tok:Пётр Сидоров}}", ("Пётр Сидоров",)),
         Write("t", "tool_arg", "найти {{tok:Пётр Сидоров}}", ("Пётр Сидоров",)),
-        Write("w", "answer", "клиент {{as:ress_ref:Пётр Сидоров}}", ()))),
+        Write("w", "answer", "клиент ress_ref:st_5e1f0a93", ()))),
         seed=(("[PERSON_NAME]", "Пётр Сидоров"),), passes="regex", bucket="tool_fidelity")
     writes = replay_case(case, "regex").inputs[0].writes
     assert [w.ok for w in writes[:2]] == [True, True]
     assert writes[2].status == "left as token"
+
+
+def test_a_write_left_unchanged_passes_only_byte_for_byte(monkeypatch):
+    case = _case(TraceInput("01", "answer", writes=(
+        Write("a", "answer", "коммит 3f9c2a1b", (), unchanged=True),
+        Write("b", "answer", "клиент {{ashex:person_name_ref:Пётр Сидоров}}", (), unchanged=True))),
+        seed=(("[PERSON_NAME]", "Пётр Сидоров"),), passes="regex", bucket="tool_fidelity")
+    from traciora_pii.pii_virtualizer import PIIVirtualizer
+
+    real = PIIVirtualizer.rehydrate_text
+    monkeypatch.setattr(PIIVirtualizer, "rehydrate_text",
+                        lambda self, scope, text: real(self, scope, text).replace("person_name_ref:", "x"))
+    first, second = replay_case(case, "regex").inputs[0].writes
+    assert (first.ok, first.status) == (True, "kept as written")
+    assert (second.ok, second.status) == (False, "changed")
+
+
+def test_the_templates_put_each_form_of_an_id():
+    own = {"V": "person_name_ref:pe_1a2b3c4d"}
+    assert _expand("{{ashex:person_name_ref:V}} {{ashex:person_name_ref:pl_V}} {{ashex:pl_V}}", own, {}) == (
+        "person_name_ref:1a2b3c4d person_name_ref:pl_1a2b3c4d pl_1a2b3c4d")
+    assert _expand("{{as::V}} {{as:ress_ref:V}} {{hex:V}}", own, {}) == (
+        ":pe_1a2b3c4d ress_ref:pe_1a2b3c4d 1a2b3c4d")
 
 
 def test_the_regex_cases_run_with_no_encoder_and_every_case_reports():
