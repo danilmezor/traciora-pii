@@ -34,8 +34,8 @@ def test_every_case_id_carries_its_list_letter_and_number():
     numbers = {c.number for c in cases}
     assert {"A1", "A2", "A3", "A4", "A5", "A6", "A7", "A14", "A15", "A16", "A17",
             "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B16", "B17", "B21", "B22",
-            "B13", "B15", "C1", "C1b", "C2", "C3", "C4", "C4b", "C4c", "C5", "C6", "C6b", "C10",
-            "C10b"} == numbers
+            "B13", "B15", "C1", "C1b", "C2", "C3", "C4", "C4b", "C4c", "C5", "C6", "C6b", "C6c", "C10",
+            "C10b", "C10c"} == numbers
 
 
 def test_the_trace_cases_stay_out_of_the_trilingual_suite():
@@ -86,10 +86,10 @@ def test_overlapping_stand_in_spans_reach_the_library_as_declared():
     # C1b extension: typed spans at offsets, overlaps kept. Whatever the library does with
     # them, the harness must report a cut token or a broken restore, never pass it silently.
     case = _case(TraceInput("01", "transcript", text="Анны Сергеевой 27, бокс 2", keep=("бокс 2",),
-                            spans=(("[PERSON_NAME]", 0, 19), ("[STREET_ADDRESS]", 4, 22))))
+                            spans=(("[PERSON_NAME]", 0, 19), ("[STREET_ADDRESS]", 4, 17))))
     item = replay_case(case, "scripted").inputs[0]
     whole = not _broken(item.anonymized)
-    assert not item.ok or (whole and not item.problems)
+    assert item.ok == (whole and not item.problems)
     # The library merges overlapping findings: the token stays whole.
     assert whole and not any("broken" in p for p in item.problems)
 

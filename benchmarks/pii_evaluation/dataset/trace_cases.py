@@ -40,7 +40,7 @@ WHERES = ("answer", "tool_arg")
 #   {{foreign:VALUE}}   a full token for VALUE minted in another session
 #   {{foreignbare:VALUE}} that token's id without the category
 TEMPLATE = re.compile(
-    r"\{\{(?P<kind>tok|bare|hex|ashex|as|foreign|foreignbare):(?:(?P<prefix>:|(?:[a-z_]*ref:)?(?:[a-z]{2}_)?))?(?P<value>[^}]+)\}\}")
+    r"\{\{(?P<kind>tok|bare|hex|ashex|as|foreign|foreignbare):(?:(?P<prefix>:|(?:[A-Za-z_]*(?:ref|Ref|REF):)?(?:[a-z]{2}_)?))?(?P<value>[^}]+)\}\}")
 
 _CASE_ID = re.compile(r"^trace-[ABC]\d+[a-z]?-[a-z0-9-]+$")
 
@@ -53,6 +53,8 @@ class Write:
     text: str                               # with templates
     restores: Tuple[str, ...]               # values the restored text must hold
     unchanged: bool = False                 # the restore must leave the text exactly as written
+    shapes: Optional[Tuple[str, ...]] = None  # what token_shapes must report in the written text, in order
+    restored_as: Optional[str] = None       # the exact restored text (a limit pins what is left)
 
 
 @dataclass(frozen=True)
@@ -118,7 +120,9 @@ def load_trace_cases(path: Path = TRACE_YAML) -> Tuple[TraceCase, ...]:
         inputs = []
         for raw in entry["inputs"]:
             writes = tuple(Write(str(w["id"]), w["where"], w["text"], tuple(w.get("restores") or ()),
-                                 bool(w.get("unchanged")))
+                                 bool(w.get("unchanged")),
+                                 tuple(w["shapes"]) if w.get("shapes") is not None else None,
+                                 w.get("restored_as"))
                            for w in raw.get("writes") or ())
             item = TraceInput(
                 id=str(raw["id"]), form=raw["form"], text=raw.get("text", ""), payload=raw.get("payload"),

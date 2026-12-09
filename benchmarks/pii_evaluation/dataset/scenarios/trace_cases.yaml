@@ -1473,3 +1473,62 @@
         - {id: answer, where: answer, text: "на ress_ref:st_5e1f0a93 записались", unchanged: true}
         - {id: tool, where: tool_arg, text: "филиал eet_address_ref:5e1f0a93", unchanged: true}
 
+
+- id: trace-C6c-category-ending-in-a-real-one
+  section: C
+  bucket: tool_fidelity
+  pass: regex
+  re_enacts: "plan row T3; a known limit of the looser _ref: scan"
+  holds: "Pinned limit: an invented category that ends in a real one restores the real token inside it and leaves the rest of the category before the value"
+  seed:
+    - ["[LICENSE_PLATE]", "А123ВС18"]
+  inputs:
+    - id: "01-car-plate"
+      form: tool_arg
+      limit: true
+      writes:
+        - {id: tool, where: tool_arg, text: "авто {{as:car_plate_ref:А123ВС18}}", restored_as: "авто car_А123ВС18"}
+        - {id: answer, where: answer, text: "авто {{as:car_plate_ref:А123ВС18}} готово", restored_as: "авто car_А123ВС18 готово"}
+
+- id: trace-C10c-shapes-a-restore-leaves
+  section: C
+  bucket: tool_fidelity
+  pass: regex
+  re_enacts: "the cut-token shapes a store's write gate refuses on; plan rows T3 and T4"
+  holds: "What the restore cannot resolve beside a token (a cut head, a category with no id, a tail with nothing after it) is left and named by token_shapes; a whole token, a separated one and ordinary text name nothing"
+  seed:
+    - ["[STREET_ADDRESS]", "улица Лесная, 5"]
+    - ["[PERSON_NAME]", "Анна Котова"]
+  inputs:
+    - id: "01-cut-head-glued"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "клиент person_name_ref:pe_1a2b{{tok:улица Лесная, 5}} записан", restores: ["улица Лесная, 5"], shapes: ["person_name_ref:pe_1a2b"]}
+    - id: "02-category-glued-before"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "клиент person_name_ref:{{tok:улица Лесная, 5}}", restores: ["улица Лесная, 5"], shapes: ["person_name_ref:"]}
+        - {id: tool, where: tool_arg, text: "клиент address_ref:{{tok:улица Лесная, 5}}", restores: ["улица Лесная, 5"], shapes: ["address_ref:"]}
+    - id: "03-category-glued-after"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "клиент {{tok:Анна Котова}}address_ref: записан", restores: ["Анна Котова"], shapes: ["address_ref:"]}
+    - id: "04-capital-letters"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "звонок PHONE_REF: в девять", shapes: ["PHONE_REF:"]}
+        - {id: restore, where: answer, text: "клиент {{as:Person_Name_Ref:Анна Котова}}", restored_as: "клиент Анна Котова"}
+    - id: "05-letters-glued-before-a-tail"
+      form: answer
+      writes:
+        - {id: hex-before, where: answer, text: "ключ pe_d1026fbe{{as:ref:улица Лесная, 5}}", restored_as: "ключ pe_d1026fbe улица Лесная, 5"}
+        - {id: hex-before-shapes, where: answer, text: "ключ pe_d1026fbe{{as:ref:улица Лесная, 5}}", shapes: ["pe_d1026fbe"]}
+        - {id: word-before, where: answer, text: "метка deadbeef{{as:ref:Анна Котова}}", restored_as: "метка deadbeef Анна Котова"}
+        - {id: digits-before, where: answer, text: "the1500{{as:ress_ref:улица Лесная, 5}}", restored_as: "the1500{{as:ress_ref:улица Лесная, 5}}"}
+        - {id: digits-before-shapes, where: answer, text: "the1500{{as:ress_ref:улица Лесная, 5}}", shapes: ["{{as:ress_ref:улица Лесная, 5}}"]}
+    - id: "06-twins"
+      form: answer
+      writes:
+        - {id: whole, where: answer, text: "клиент {{tok:улица Лесная, 5}} записан", restores: ["улица Лесная, 5"], shapes: []}
+        - {id: apart, where: answer, text: "клиент {{tok:Анна Котова}}, address", restores: ["Анна Котова"], shapes: []}
+        - {id: ordinary, where: answer, text: "см. href: и ref: выше, my_reference", shapes: []}
