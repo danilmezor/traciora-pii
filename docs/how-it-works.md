@@ -28,7 +28,9 @@ streamed answer ──► StreamingRefRehydrator ──► user sees real values
    the word "plate", a name the second pass catches only once) still reaches
    the model as its token. Two second-pass findings that overlap (a person and
    an address over the same words) become one token over both, of the longer
-   finding's category, so one token is never written into another.
+   finding's category, so one token is never written into another. Each
+   finding's own value is kept in the vault too, so the name or the address
+   written alone in a later text is still masked.
 3. **Vault.** `PIIVaultStore` keeps each original value, encrypted with Fernet,
    in SQLite under the session it belongs to.
 4. **Restore tool arguments.** A tool wrapped with `make_pii_brokered_tool`
@@ -277,6 +279,12 @@ id is one this session issued:
   `:pe_1a2b3c4d` after another token. Glued to the token before it, the tail is
   restored after a space, so the two values read apart.
 
+A category is read in any letter case (`Person_Name_Ref:pe_1a2b3c4d`) and only
+where a word starts or right after an id's eight digits: letters glued in front
+stay as written (`pe_d1026fberef:st_…` keeps `pe_d1026fbe`), and a run longer
+than a category is ordinary text. The stream decides these the same way as the
+whole text.
+
 Ids are random per session, so an id this session never issued is never
 touched: eight characters such as a commit hash, a part of a UUID, a colour or
 a word stay as written, and so do eight digits glued into a longer identifier
@@ -292,9 +300,14 @@ written: it returns, as `TokenShape(start, end, text, form)` in order, every
 form the restore leaves (a whole token of no id this session holds, any other
 `…_ref:` form it cannot resolve, an id alone, a `_ref:` piece with no id, and
 eight digits only when this session issued them and no one id could be picked).
-A real value the restore puts in is never read, so an email that looks like an
-id is never reported. A store that must never hold a token can refuse the write
-when the list is not empty.
+A `_ref:` piece glued to a token is reported on its own (`person_name_ref:pe_1a2b`
+right before a token, `address_ref:` right after one), in any letter case, and
+so is an id glued to other characters (`pe_1a2b3c4dph_…`). A
+real value the restore puts in is never read, so an email that looks like an id
+is never reported. Called on text already restored, it cannot tell a real value
+from a token: the email `pe_1a2b3c4d@example.com` is then reported as an `id`.
+It decrypts nothing and does not extend the session. A store that must never
+hold a token can refuse the write when the list is not empty.
 
 Before detection, input text is NFKC-normalized and zero-width characters are
 removed, so a value split by invisible characters is still found.

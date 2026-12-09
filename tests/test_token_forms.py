@@ -255,3 +255,106 @@ def test_an_exempt_street_inside_a_longer_address_is_masked_with_it(vault, scope
     pii = PIIVirtualizer(vault, second_pass_detector=_Overlapping(("[STREET_ADDRESS]", 10, 27)),
                          exempt_values=lambda: ["Лесной, 12"])
     assert pii.anonymize_text(scope, text).startswith("я живу на street_address_ref:")
+
+
+# ----------------------------------------------------------------------
+# Review of pull request 9
+# ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("text", ["a" * 8000, "x_" * 4000, "Ab" * 4000, "a" * 8000 + "_ref:"])
+def test_a_long_run_of_latin_letters_streams_and_restores_in_linear_time(vault, scope, pii, text):
+    import time
+
+    for i in range(50):
+        vault.get_or_create_token(scope, "[PERSON_NAME]", f"Имя{i} Фамилия{i}")
+    began = time.perf_counter()
+    stream = StreamingRefRehydrator(pii, scope)
+    out = "".join(stream.feed(text[i:i + 4]) for i in range(0, len(text), 4)) + stream.flush()
+    assert out == text
+    assert pii.rehydrate_text(scope, text * 5) == text * 5
+    pii.token_shapes(scope, text * 5)
+    assert time.perf_counter() - began < 1.0
+
+
+def test_a_stream_never_holds_more_than_a_category_of_latin_letters(vault, scope, pii):
+    stream = StreamingRefRehydrator(pii, scope)
+    assert len(stream.feed("a" * 500)) >= 500 - 40
+
+
+@pytest.mark.parametrize("glued", [
+    "pe_d1026fbe{ref}", "deadbeef{ref}", "the1500ress_{ref}", "x{ref}", "_{ref}", "Person_Name_{ref}",
+    "client_{ref}", "{name}ress_{ref}", "{name}_{ref}", "{name}{ref}", "{street}:{nid}",
+    "{nid}{ref}", "{nid}_{ref}", "deadbeef_{ref}", "{nid}x{ref}",
+])
+def test_the_stream_and_the_whole_text_agree_on_glued_forms(vault, scope, pii, glued):
+    name = vault.get_or_create_token(scope, "[PERSON_NAME]", "Пётр Сидоров")
+    street = vault.get_or_create_token(scope, "[STREET_ADDRESS]", "улица Лесная, 5")
+    text = "клиент " + glued.format(ref=f"ref:{street.split(':')[1]}", name=name, street=street,
+                                    nid=name.split(":")[1]) + " записан"
+    assert len(_every_split(pii, scope, text)) == 1, text
+
+
+def test_letters_glued_before_a_tail_are_kept(vault, scope, pii):
+    street = vault.get_or_create_token(scope, "[STREET_ADDRESS]", "улица Лесная, 5")
+    sid = street.split(":")[1]
+    assert pii.rehydrate_text(scope, f"pe_d1026fberef:{sid}") == "pe_d1026fbe улица Лесная, 5"
+    assert pii.rehydrate_text(scope, f"deadbeefref:{sid}") == "deadbeef улица Лесная, 5"
+    assert [s.text for s in pii.token_shapes(scope, f"pe_d1026fberef:{sid}")] == ["pe_d1026fbe"]
+
+
+@pytest.mark.parametrize("text, left", [
+    ("клиент person_name_ref:pe_1a2b{street} записан", ["person_name_ref:pe_1a2b"]),
+    ("клиент person_name_ref:{street}", ["person_name_ref:"]),
+    ("клиент address_ref:{street}", ["address_ref:"]),
+    ("клиент {name}address_ref: записан", ["address_ref:"]),
+    ("звонок PHONE_REF: в девять", ["PHONE_REF:"]),
+    ("клиент {street} записан", []),
+    ("см. href: и ref: выше", []),
+])
+def test_a_remnant_beside_a_token_is_named(vault, scope, pii, text, left):
+    name = vault.get_or_create_token(scope, "[PERSON_NAME]", "Анна Котова")
+    street = vault.get_or_create_token(scope, "[STREET_ADDRESS]", "улица Лесная, 5")
+    text = text.format(name=name, street=street)
+    assert [s.text for s in pii.token_shapes(scope, text)] == left
+
+
+def test_a_category_in_capital_letters_restores_whole(vault, scope, pii):
+    name = vault.get_or_create_token(scope, "[PERSON_NAME]", "Анна Котова")
+    assert _every_split(pii, scope, f"клиент Person_Name_Ref:{name.split(':')[1]}") == {"клиент Анна Котова"}
+
+
+def test_token_shapes_reads_the_vault_without_touching_the_session(vault, scope, pii):
+    name = vault.get_or_create_token(scope, "[PERSON_NAME]", "Анна Котова")
+    when = vault._conn.execute("SELECT last_accessed_at FROM session_context").fetchone()
+    text = f"{name} {name[-8:]} pe_5e1f0a93"
+    assert pii.token_shapes(scope, text) == [TokenShape(len(text) - 11, len(text), "pe_5e1f0a93", "id")]
+    assert vault._conn.execute("SELECT last_accessed_at FROM session_context").fetchone() == when
+
+
+@pytest.mark.parametrize("spans, value, category", [
+    ((("[PERSON_NAME]", 0, 12), ("[STREET_ADDRESS]", 5, 27)), "Пётр Сидоров", "person_name"),
+    ((("[PERSON_NAME]", 0, 19), ("[STREET_ADDRESS]", 13, 27)), "Лесная улица 5", "street_address"),
+])
+def test_each_merged_finding_keeps_its_own_value_for_later_turns(vault, scope, spans, value, category):
+    pii = PIIVirtualizer(vault, second_pass_detector=_Overlapping(*spans))
+    text = "Пётр Сидоров Лесная улица 5"
+    masked = pii.anonymize_text(scope, text)
+    assert masked.count("_ref:") == 1 and pii.rehydrate_text(scope, masked) == text
+    later = PIIVirtualizer(vault).anonymize_text(scope, f"звонил {value} вчера")
+    assert later.startswith(f"звонил {category}_ref:") and value not in later
+
+
+def test_a_name_overlapping_an_exempt_phone_keeps_its_own_token(vault, scope):
+    pii = PIIVirtualizer(vault, exempt_values=lambda: ["+7 912 345 67 89"],
+                         second_pass_detector=_Overlapping(("[PERSON_NAME]", 0, 11), ("[PHONE]", 5, 28)))
+    text = "Анна Котова +7 912 345 67 89"
+    assert pii.rehydrate_text(scope, pii.anonymize_text(scope, text)) == text
+    assert PIIVirtualizer(vault).anonymize_text(scope, "это Анна Котова").startswith("это person_name_ref:")
+
+
+def test_an_id_glued_to_other_characters_is_named(vault, scope, pii):
+    name = vault.get_or_create_token(scope, "[PERSON_NAME]", "Анна Котова")
+    nid = name.split(":")[1]
+    assert [s.text for s in pii.token_shapes(scope, f"{nid}ph_1a2b3c4d1500 и ref:pe_1a2b")] == [
+        nid, "ph_1a2b3c4d", "ref:pe_1a2b"]
+    assert pii.token_shapes(scope, "версия v2_1a2b3c4d, ветка feature/ab-12345678") == []
