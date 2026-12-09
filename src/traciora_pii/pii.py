@@ -28,9 +28,16 @@ class PIIDetector:
     # if `validator(matched_text)` returns True. Used to apply structural
     # checks (e.g. Luhn for credit cards) that cannot be expressed in regex.
     validator: Callable[[str], bool] | None = None
+    # Context (policy keys ``keyword_required``, ``keyword_match: word`` and
+    # ``negative_anchors``; see ``docs/detectors.md``). ``keyword_re`` is set
+    # when the keywords match only where a word starts.
+    keyword_required: bool = True
+    keyword_re: re.Pattern | None = None
+    negative_re: re.Pattern | None = None
+    negative_chars: int = 32
 
     def is_keyword_anchored(self) -> bool:
-        return bool(self.keywords)
+        return bool(self.keywords) and self.keyword_required
 
 
 @dataclass(frozen=True)
@@ -128,13 +135,59 @@ def reset_default_detectors_cache() -> None:
     _DEFAULT_DETECTORS_CACHE = None
 
 
-def _keyword_ok(text: str, finding_start: int, finding_end: int, detector: PIIDetector) -> bool:
-    if not detector.is_keyword_anchored():
-        return True
-    start = max(0, finding_start - detector.lookaround_chars)
-    end = min(len(text), finding_end + detector.lookaround_chars)
+_LETTER = r"[^\W\d_]"
+
+
+def word_anchor_pattern(words: Iterable[str]) -> re.Pattern | None:
+    """One pattern finding any of *words* where a word starts, in any letter case.
+
+    A word starts after anything but a letter, or at a camel-case step
+    (``price`` in ``oldPrice``). So ``тел`` is found in «тел.» and
+    «телефон», never inside «производитель». A word ending in ``$`` must
+    also end there: ``заказ$`` is «заказ», never «заказчик».
+    """
+    words = sorted({w.lower() for w in words if w}, key=len, reverse=True)
+    if not words:
+        return None
+    alternation = "|".join(re.escape(w[:-1]) + rf"(?!{_LETTER})" if w.endswith("$") else re.escape(w)
+                           for w in words)
+    return re.compile(rf"(?:(?<!{_LETTER})|(?<=[a-zа-яё])(?=[A-ZА-ЯЁ]))(?i:{alternation})")
+
+
+def _anchor_between(detector: PIIDetector, text: str, start: int, end: int) -> bool:
+    if detector.keyword_re is not None:
+        return detector.keyword_re.search(text, start, end) is not None
     snippet = text[start:end].lower()
     return any(keyword in snippet for keyword in detector.keywords)
+
+
+def _keyword_ok(text: str, finding_start: int, finding_end: int, detector: PIIDetector) -> bool:
+    """The context a pattern declares: a keyword it requires, a word that rules it out."""
+    if detector.keywords and detector.keyword_required:
+        start = max(0, finding_start - detector.lookaround_chars)
+        end = min(len(text), finding_end + detector.lookaround_chars)
+        if not _anchor_between(detector, text, start, end):
+            return False
+    if detector.negative_re is not None:
+        last = None
+        for last in detector.negative_re.finditer(text, max(0, finding_start - detector.negative_chars),
+                                                  finding_start):
+            pass
+        # The word nearest before the value names it: «артикул 9123405678» is a part
+        # number, «заказ 12, тел. 9123456789» a phone, and in
+        # {"caller": "…", "order_id": "9123405678"} the second value is an order id.
+        # A label that names a phone first and then says what it is for, with no
+        # other number in it, is a phone's label: "Phone Number for Order Placement: …".
+        if last is not None and detector.keywords:
+            label = max(0, finding_start - detector.lookaround_chars)
+            first = (detector.keyword_re.search(text, label, last.start()) if detector.keyword_re is not None
+                     else None)
+            if (_anchor_between(detector, text, last.end(), finding_start)
+                    or (first is not None and not any(c.isdigit() for c in text[first.end():finding_start]))):
+                last = None
+        if last is not None:
+            return False
+    return True
 
 
 @lru_cache(maxsize=16)
@@ -199,11 +252,13 @@ def detect_pii(
                 source = card_scan
             else:
                 source = uuid_scan
+            valued = "value" in detector.pattern.groupindex
             for match in detector.pattern.finditer(source):
-                start, end = match.span()
+                # A group named ``value`` is what is masked; the rest is its context.
+                start, end = match.span("value") if valued else match.span()
                 if not embeds_ids and any(start < right and left < end for left, right in identifiers):
                     continue
-                if not _keyword_ok(scan, start, end, detector):
+                if not _keyword_ok(scan, *match.span(), detector):
                     continue
                 if detector.validator is not None and not detector.validator(scan[start:end]):
                     continue
@@ -218,6 +273,11 @@ def detect_pii(
                     )
                 )
 
+        # Two patterns of one type on one span (a grouped card that is also beside
+        # «карта») are one finding: the first-listed pattern's.
+        seen: set[tuple[int, int, str]] = set()
+        findings = [f for f in findings
+                    if (f.start, f.end, f.placeholder) not in seen and not seen.add((f.start, f.end, f.placeholder))]
         findings.sort(key=lambda item: (item.start, item.end))
         return findings
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -93,6 +94,20 @@ class PIIPattern(BaseModel):
 
     ``validator`` is the name of a callable in the validator registry
     (e.g. ``"luhn"``); resolved at load time. Keeps callables out of YAML.
+
+    Context (see ``docs/detectors.md``, "Context around a match"):
+
+    * ``keyword_anchors``: words looked for within ``lookaround_chars`` on
+      either side of the match. With ``keyword_required`` (the default) the
+      match is kept only when one is there.
+    * ``keyword_match``: ``substring`` (the default) finds an anchor anywhere;
+      ``word`` only where a word starts (``тел`` in «тел.», never in
+      «производитель»; ``price`` in ``oldPrice``).
+    * ``negative_anchors``: words that drop the match when one starts within
+      ``negative_chars`` before it, unless a keyword anchor stands between
+      that word and the match. Always matched where a word starts.
+    * A group named ``value`` in the pattern is the span that is masked; the
+      rest of the match is context (``серия 4508 номер 123456``).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -101,7 +116,11 @@ class PIIPattern(BaseModel):
     placeholder: str
     pattern: str
     keyword_anchors: list[str] = Field(default_factory=list)
+    keyword_required: bool = True
+    keyword_match: Literal["substring", "word"] = "substring"
     lookaround_chars: int = 40
+    negative_anchors: list[str] = Field(default_factory=list)
+    negative_chars: int = 32
     validator: str | None = None
     description: str | None = None
 

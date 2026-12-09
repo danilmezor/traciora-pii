@@ -506,7 +506,9 @@ def test_second_pass_batch_and_scalar_only_read_regex_prepared_inputs(vault, sco
     assert pii.rehydrate_structured(scope, safe) == payload
 
 
-@pytest.mark.parametrize("phone", ["030 55501234", "+7 495 555-01-23", "+1 (202) 555-0123"])
+# A German landline in its domestic form needs a phone word (it has a part number's
+# shape), so the domestic case here is a mobile number, which needs none.
+@pytest.mark.parametrize("phone", ["0151 55501234", "+7 495 555-01-23", "+1 (202) 555-0123"])
 @pytest.mark.parametrize("where", ["before", "after", "between"])
 def test_phone_next_to_uuid_round_trips(vault, scope, phone, where):
     from traciora_pii.config import PIIConfig

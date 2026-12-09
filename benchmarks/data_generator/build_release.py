@@ -221,7 +221,7 @@ def _render_datasheet_md(
 # keyword) and belong in the soft tier despite having an empty
 # ``keyword_anchors`` list. Add a pattern's ``name`` here when adding such
 # a pattern to a policy.
-_INLINE_KEYWORD_PATTERN_NAMES = {"ru_inn"}
+_INLINE_KEYWORD_PATTERN_NAMES = {"ru_inn", "passport_series"}
 
 
 def _classify_placeholders(regex_policy) -> Tuple[Set[str], Set[str]]:
@@ -241,7 +241,8 @@ def _classify_placeholders(regex_policy) -> Tuple[Set[str], Set[str]]:
     hard: Set[str] = set()
     soft: Set[str] = set()
     for pattern in regex_policy.patterns:
-        is_anchored = bool(pattern.keyword_anchors) or pattern.name in _INLINE_KEYWORD_PATTERN_NAMES
+        is_anchored = ((bool(pattern.keyword_anchors) and pattern.keyword_required)
+                       or pattern.name in _INLINE_KEYWORD_PATTERN_NAMES)
         if is_anchored:
             soft.add(pattern.placeholder)
         else:

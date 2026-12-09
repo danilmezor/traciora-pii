@@ -1,0 +1,145 @@
+"""The context a regex pattern declares, and the validators behind the look-alike fixes.
+
+Each split is a pair: the look-alike that stays text beside the real value that is masked.
+Every value is made up.
+"""
+import pytest
+
+from traciora_pii.pii import detect_pii, word_anchor_pattern
+from traciora_pii.policies import validators
+from traciora_pii.policies.loader import compile_multi_regex_policy, compile_regex_policy
+from traciora_pii.policies.schemas import RegexPolicy
+
+
+@pytest.fixture(scope="module")
+def product():
+    """The product's union: ru first, then en and de."""
+    return compile_multi_regex_policy(["ru", "en", "de"])
+
+
+def _found(text, detectors):
+    return {(text[f.start:f.end], f.placeholder) for f in detect_pii(text, detectors=detectors)}
+
+
+def _policy(**pattern):
+    return compile_regex_policy(RegexPolicy.model_validate({
+        "name": "t", "locale": "ru",
+        "placeholders": [{"placeholder": "[PHONE]", "vault_category": "phone"},
+                         {"placeholder": "[PERSONAL_ID]", "vault_category": "personal_id"}],
+        "patterns": [{"name": "p", "placeholder": "[PHONE]", **pattern}],
+    }))
+
+
+# ---- the mechanism ----------------------------------------------------------
+
+def test_a_word_anchor_starts_a_word_or_a_camel_case_step():
+    anchors = word_anchor_pattern(["тел", "price", "заказ$"])
+    assert anchors.search("тел. 812")
+    assert anchors.search("Телефон")
+    assert not anchors.search("производитель")          # «тел» inside a word
+    assert anchors.search('"oldPrice":')                 # a camel-case step
+    assert not anchors.search("sprice")
+    assert anchors.search("номер заказ: 12")
+    assert not anchors.search("заказчик")                # `$`: the word ends there
+
+
+def test_substring_keywords_keep_their_old_reading():
+    detectors = _policy(pattern=r"\b\d{6}\b", keyword_anchors=["тел"])
+    assert _found("производитель 123456", detectors) == {("123456", "[PHONE]")}
+
+
+def test_word_keywords_are_required_by_default():
+    detectors = _policy(pattern=r"\b\d{6}\b", keyword_anchors=["тел"], keyword_match="word")
+    assert _found("производитель 123456", detectors) == set()
+    assert _found("тел. 123456", detectors) == {("123456", "[PHONE]")}
+
+
+def test_a_negative_anchor_drops_the_match_unless_a_keyword_is_nearer():
+    detectors = _policy(pattern=r"\b\d{6}\b", keyword_anchors=["тел"], keyword_required=False,
+                        keyword_match="word", negative_anchors=["артикул"])
+    assert _found("123456", detectors) == {("123456", "[PHONE]")}
+    assert _found("артикул 123456", detectors) == set()
+    assert _found("артикул 12, тел. 123456", detectors) == {("123456", "[PHONE]")}
+    assert _found("тел. 1, артикул 123456", detectors) == set()
+
+
+def test_a_negative_anchor_counts_only_just_before_the_match():
+    detectors = _policy(pattern=r"\b\d{6}\b", negative_anchors=["артикул"], negative_chars=10)
+    assert _found("артикул 1, " + "x" * 20 + " 123456", detectors) == {("123456", "[PHONE]")}
+    assert _found("123456 артикул", detectors) == {("123456", "[PHONE]")}
+
+
+def test_a_value_group_is_what_is_masked():
+    detectors = _policy(pattern=r"серия\s+(?P<value>\d{4}\s+\d{6})")
+    findings = detect_pii("серия 4508 123456", detectors=detectors)
+    assert [("серия 4508 123456"[f.start:f.end]) for f in findings] == ["4508 123456"]
+
+
+def test_two_patterns_on_one_span_are_one_finding(product):
+    findings = [f for f in detect_pii("card 4111 1111 1111 1111", detectors=product) if f.placeholder == "[CARD]"]
+    assert len(findings) == 1
+
+
+# ---- validators ---------------------------------------------------------------
+
+@pytest.mark.parametrize("value,ok", [
+    ("8456.123456", False), ("84234,567891", False), ("8.912.345.67.89", True),
+    ("8 912 345-67-89", True), ("01910.560270", True),
+])
+def test_phone_refuses_a_decimal(value, ok):
+    assert validators.phone(value) is ok
+
+
+@pytest.mark.parametrize("value,ok", [
+    ("DE89370400440532013000", True), ("DE89 3704 0044 0532 0130 00", True),
+    ("GB33BUKB20201555555555", True), ("DE12AB34CD56EF78AA", False), ("BO33971189790012", False),
+])
+def test_iban_checks_its_digits(value, ok):
+    assert validators.iban(value) is ok
+
+
+@pytest.mark.parametrize("value,ok", [("1M8GDM9AXKP042788", True), ("5D41402ABC4B2A76B", False)])
+def test_vin_checks_its_ninth_character(value, ok):
+    assert validators.vin(value) is ok
+
+
+# ---- the splits, look-alike beside the real value ----------------------------
+
+@pytest.mark.parametrize("text,value,placeholder", [
+    ("Клиент: 912 345 67 89", "912 345 67 89", "[PHONE]"),
+    ("мой номер (903) 517-24-68", "(903) 517-24-68", "[PHONE]"),
+    ('{"caller": "9264405512"}', "9264405512", "[PHONE]"),
+    ("тел. 4951234567", "4951234567", "[PHONE]"),
+    ("тел. 812 345 6789", "812 345 6789", "[PHONE]"),
+    ("Tel.: 0301 234 5678", "0301 234 5678", "[PHONE]"),
+    ("Тел. (4012) 30-12-34", "(4012) 30-12-34", "[PHONE]"),
+    ("госномер A123BC18RUS", "A123BC18RUS", "[LICENSE_PLATE]"),
+    ("номер машины a123bc 18", "a123bc 18", "[LICENSE_PLATE]"),
+    ("карта 4111 1111 1111 1111", "4111 1111 1111 1111", "[CARD]"),
+    ("номер карты 4111111111111111", "4111111111111111", "[CARD]"),
+    ("дата рождения 12.03.1985", "12.03.1985", "[DATE]"),
+    ("IBAN DE89 3704 0044 0532 0130 00", "DE89 3704 0044 0532 0130 00", "[IBAN]"),
+    ("серия 4508 номер 123456", "4508 номер 123456", "[PERSONAL_ID]"),
+])
+def test_the_real_value_is_found(product, text, value, placeholder):
+    assert (value, placeholder) in _found(text, product)
+
+
+@pytest.mark.parametrize("text", [
+    "артикул 9123405678", '{"price":"4990","oldPrice":"812 345 6789"}', "| oem | 340 202 1180 |",
+    "MEYLE 029 650 0026", "| avg_check | 8456.123456 |", "стекло 12345AB100 8450000₽",
+    "| order_id | 4012345678 |", "Сумма: 345 руб. 67 коп.",
+    "Мойка стоит от 500 рублей.", "момент в 155 Нм", '{"commit": "e123ab45"}',
+    "example id: kiosk-3:4111111111111111", "The result is: 1.2345678901234560",
+    "Дата вопроса: 12.03.11", "Цена действительна до 01.02.2010",
+    '{"query_hash": "DE12AB34CD56EF78AA"}', '{"etag": "5D41402ABC4B2A76B"}',
+    "Серия: AeroTwin / Кат.номер: 3397007123",
+])
+def test_the_look_alike_stays_text(product, text):
+    assert _found(text, product) == set()
+
+
+def test_a_label_naming_a_phone_first_keeps_the_phone(product):
+    text = "Phone Number for Order Placement: 407-950-6495"
+    assert ("407-950-6495", "[PHONE]") in _found(text, product)
+    assert _found('{"caller": "9264405512", "order_id": "9123405678"}', product) == {("9264405512", "[PHONE]")}

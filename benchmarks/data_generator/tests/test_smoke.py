@@ -388,8 +388,9 @@ def test_noise_pii_target_updates_span():
         # evade the keyword anchor — those are OPF training
         # surface, not regex's responsibility. The build_release two-tier
         # gate enforces the 30% floor on soft-tier recall instead.
+        # [DATE] is soft-tier: a date is a birth date only beside a birth word.
         {
-            "[PHONE]", "[EMAIL]", "[LICENSE_PLATE]", "[URL]", "[DATE]",
+            "[PHONE]", "[EMAIL]", "[LICENSE_PLATE]", "[URL]",
         },
     ),
     (
@@ -399,8 +400,9 @@ def test_noise_pii_target_updates_span():
         # exercised by ~50% keyword-evading templates by design — those
         # are OPF training surface, not regex's responsibility. The
         # build_release two-tier gate enforces the recall floor on them.
+        # [DATE] is soft-tier: a date is a birth date only beside a birth word.
         {
-            "[PHONE]", "[EMAIL]", "[IBAN]", "[URL]", "[DATE]",
+            "[PHONE]", "[EMAIL]", "[IBAN]", "[URL]",
         },
     ),
     (
@@ -500,8 +502,9 @@ def test_policy_catches_every_de_template_regex_backed_slot():
     from traciora_pii.policies.loader import compile_regex_policy, load_regex_policy
 
     detectors = compile_regex_policy(load_regex_policy("de"))
+    # [DATE] is soft-tier: a date is a birth date only beside a birth word.
     catchable = {
-        "[PHONE]", "[EMAIL]", "[CARD]", "[IP]", "[IBAN]", "[URL]", "[DATE]",
+        "[PHONE]", "[EMAIL]", "[CARD]", "[IP]", "[IBAN]", "[URL]",
     }
     seeds = load_seed_bundle("de")
     engine = SlotFillEngine(seeds=seeds, rng=random.Random(20260430))
