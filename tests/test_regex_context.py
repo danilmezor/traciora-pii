@@ -231,6 +231,21 @@ def test_a_lone_value_without_a_field_name_is_text(product, value):
     assert detect_pii(value, detectors=product) == []
 
 
+@pytest.mark.parametrize("key", ["article_code", "oem_code", "sku_value", "order_ref", "invoice_num",
+                                 "price_rub", "articleCode", "ид"])
+def test_a_negative_word_names_the_whole_field(product, key):
+    assert detect_pii("9123405678", detectors=product, context=key) == []
+
+
+@pytest.mark.parametrize("key,value", [
+    ("oem_code", "Петров 9123405678"),       # a word in the value ends the field name's reach
+    ("order_phone", "9123405678"), ("phone_order", "9123405678"),
+    ("телефон для заказа", "9123405678"),     # a phone word in the name wins
+])
+def test_a_field_name_negative_word_gives_way(product, key, value):
+    assert [f.placeholder for f in detect_pii(value, detectors=product, context=key)] == ["[PHONE]"]
+
+
 def test_the_field_name_itself_is_never_a_finding(product):
     assert detect_pii("x", detectors=product, context="9123456789") == []
 
@@ -255,6 +270,22 @@ def test_a_cell_is_read_with_its_header(product):
 def test_a_cell_phone_word_wins_over_a_negative_header(product):
     text = _table(["article"], ["тел. 4951234567"], ["9123405678"])
     assert _placeholders(text, product) == {"4951234567": "[PHONE]"}
+
+
+def test_a_word_in_another_cell_of_the_row_counts(product):
+    text = _table(["поле", "значение"], ["паспорт", "4508 123456"], ["дата рождения", "01.02.1980"],
+                  ["госномер", "а 123 вс"], ["note", "01.02.1980"])
+    assert _placeholders(text, product) == {"4508 123456": "[PERSONAL_ID]", "01.02.1980": "[DATE]",
+                                            "а 123 вс": "[LICENSE_PLATE]"}
+    # The «note» row's date stays text: the birth word is on the row above.
+    assert [f.start for f in detect_pii(text, detectors=product)
+            if f.placeholder == "[DATE]"] == [text.index("01.02.1980")]
+
+
+def test_a_negative_header_rules_over_a_row_word(product):
+    phone = _table(["значение", "поле"], ["495 123-45-67", "тел."])
+    assert _placeholders(phone, product) == {"495 123-45-67": "[PHONE]"}
+    assert _placeholders(phone.replace("значение", "артикул"), product) == {}
 
 
 @pytest.mark.parametrize("text", [

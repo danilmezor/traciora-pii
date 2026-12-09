@@ -157,7 +157,9 @@ def word_anchor_pattern(words: Iterable[str]) -> re.Pattern | None:
 
 # What may stand between a negative word and its value: the rest of the word
 # (order_id), punctuation, and a label word.
-_LABEL_GAP = re.compile(r"^\w*|(?i:\b(?:номер|nummer|number|nr|no|id)\b)")
+_LABEL_WORDS = r"(?i:\b(?:номер|nummer|number|nr|no|id|ид)\b)"
+_LABEL_GAP = re.compile(r"^\w*|" + _LABEL_WORDS)
+_LABEL_WORD = re.compile(_LABEL_WORDS)
 
 
 def _anchor_between(detector: PIIDetector, text: str, start: int, end: int) -> bool:
@@ -167,8 +169,11 @@ def _anchor_between(detector: PIIDetector, text: str, start: int, end: int) -> b
     return any(keyword in snippet for keyword in detector.keywords)
 
 
-def _keyword_ok(text: str, finding_start: int, finding_end: int, detector: PIIDetector) -> bool:
-    """The context a pattern declares: a keyword it requires, a word that rules it out."""
+def _keyword_ok(text: str, finding_start: int, finding_end: int, detector: PIIDetector,
+                key_end: int = 0) -> bool:
+    """The context a pattern declares: a keyword it requires, a word that rules it out.
+
+    ``text[:key_end]`` is a field name read as a label (``oem code: ``)."""
     if detector.keywords and detector.keyword_required:
         start = max(0, finding_start - detector.lookaround_chars)
         end = min(len(text), finding_end + detector.lookaround_chars)
@@ -183,7 +188,15 @@ def _keyword_ok(text: str, finding_start: int, finding_end: int, detector: PIIDe
         # stands between them: «артикул 9123405678», {"order_id": "9123405678"},
         # «кат.номер: 9134500012». A name or another number in between ends its reach:
         # «Заказ 12, Петров 912-345-6789» is a phone.
-        if last is not None and any(c.isalnum() for c in _LABEL_GAP.sub("", text[last.end():finding_start])):
+        if last is not None and last.end() <= key_end:
+            # A word for another kind of number inside a field name names the whole
+            # field: the name's other words (oem_code, sku_value) do not end its
+            # reach, only words in the value do. A phone word anywhere in the name
+            # wins (order_phone, phone_order): a leaked phone is the worse failure.
+            if (_anchor_between(detector, text, 0, key_end)
+                    or any(c.isalnum() for c in _LABEL_WORD.sub("", text[key_end:finding_start]))):
+                last = None
+        elif last is not None and any(c.isalnum() for c in _LABEL_GAP.sub("", text[last.end():finding_start])):
             last = None
         # A label that names a phone first and then says what it is for, with no
         # other number in it, is a phone's label: "Phone Number for Order: …".
@@ -294,7 +307,9 @@ def detect_pii(
     A markdown table in *text* (a query result) is read the same way: each body
     cell alone, with its header cell as the key. Findings of the whole text that
     touch a cell give way to the cell's own, so words outside a cell (another
-    column, prose above the table) never decide it.
+    column, prose above the table) do not decide it. One exception: a pattern that
+    needs a word (a passport, a birth date, a plate) still finds it in another
+    cell of the value's own row, a table that lists fields one per row.
     """
     if not text:
         return []
@@ -317,10 +332,15 @@ def detect_pii(
         if not cells:
             return findings
         starts = [start for start, _, _ in cells]
+        needs_word = {d.name: d for d in active if d.keywords and d.keyword_required}
         kept = []
         for finding in findings:
             i = bisect_right(starts, finding.end - 1) - 1
             if i < 0 or cells[i][1] <= finding.start:
+                kept.append(finding)
+            elif (finding.detector in needs_word and cells[i][0] <= finding.start
+                  and finding.end <= cells[i][1]
+                  and _row_word(text, finding, needs_word[finding.detector], cells[i][2])):
                 kept.append(finding)
         for start, end, name in cells:
             # Every pattern but an email's and a URL's needs a digit.
@@ -328,8 +348,21 @@ def detect_pii(
                 continue
             kept.extend(PIIFinding(f.detector, start + f.start, start + f.end, f.placeholder)
                         for f in _detect_keyed(text[start:end], key_words(name), active))
+        kept = list(dict.fromkeys(kept))
         kept.sort(key=lambda item: (item.start, item.end))
         return kept
+
+
+def _row_word(text: str, finding: PIIFinding, detector: PIIDetector, header: str) -> bool:
+    """A word the value's pattern needs, standing in another cell of the value's own
+    row and within the pattern's reach («| паспорт | 4508 123456 |»), counts as the
+    cell's context; a negative word in the cell's header still rules it out."""
+    row_start = text.rfind("\n", 0, finding.start) + 1
+    row_end = text.find("\n", finding.end)
+    row_end = len(text) if row_end < 0 else row_end
+    return (_anchor_between(detector, text, max(row_start, finding.start - detector.lookaround_chars),
+                            min(row_end, finding.end + detector.lookaround_chars))
+            and (detector.negative_re is None or not detector.negative_re.search(key_words(header))))
 
 
 def _detect_keyed(text: str, words: str, active: list[PIIDetector]) -> list[PIIFinding]:
@@ -338,10 +371,10 @@ def _detect_keyed(text: str, words: str, active: list[PIIDetector]) -> list[PIIF
         return _detect_flat(text, active)
     prefix = words + ": "
     return [PIIFinding(f.detector, f.start - len(prefix), f.end - len(prefix), f.placeholder)
-            for f in _detect_flat(prefix + text, active) if f.start >= len(prefix)]
+            for f in _detect_flat(prefix + text, active, len(prefix)) if f.start >= len(prefix)]
 
 
-def _detect_flat(text: str, active: list[PIIDetector]) -> list[PIIFinding]:
+def _detect_flat(text: str, active: list[PIIDetector], key_end: int = 0) -> list[PIIFinding]:
     """Regex findings in *text* as one piece of prose."""
     # Match on a copy without zero-width characters; `kept[i]` is the
     # original index of the copy's i-th character, so spans point into
@@ -381,7 +414,7 @@ def _detect_flat(text: str, active: list[PIIDetector]) -> list[PIIFinding]:
             start, end = match.span("value") if valued else match.span()
             if not embeds_ids and any(start < right and left < end for left, right in identifiers):
                 continue
-            if not _keyword_ok(scan, *match.span(), detector):
+            if not _keyword_ok(scan, *match.span(), detector, key_end):
                 continue
             if detector.validator is not None and not detector.validator(scan[start:end]):
                 continue

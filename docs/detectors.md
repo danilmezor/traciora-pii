@@ -35,7 +35,7 @@ apart, so a pattern in a policy YAML may declare its context:
 | `keyword_anchors` | Words looked for within `lookaround_chars` (default 40) on either side of the match. |
 | `keyword_required` | `true` (default): the match is kept only with a keyword. `false`: the shape is enough; the keywords only override a negative anchor. |
 | `keyword_match` | `substring` (default) finds a keyword anywhere; `word` only where a word starts (`тел` in «тел.», never in «производитель»; `price` in `oldPrice`). A word ending in `$` must end there too (`заказ$` is never «заказчик»). |
-| `negative_anchors` | Words that drop the match when one starts within `negative_chars` (default 32) before it and nothing but punctuation or a label word (номер, number, nr, id) stands between: «артикул 9123405678», `"order_id": "…"`. A name, another number or a keyword in between ends its reach: «Заказ 12, Петров 912-345-6789» is a phone. |
+| `negative_anchors` | Words that drop the match when one starts within `negative_chars` (default 32) before it and nothing but punctuation or a label word (номер, number, nr, id, ид) stands between: «артикул 9123405678», `"order_id": "…"`. A name, another number or a keyword in between ends its reach: «Заказ 12, Петров 912-345-6789» is a phone. |
 | `validator` | A check the match must pass: `luhn`, `snils`, `iban` (mod 97), `vin` (check digit, or a non-hex letter and a four-digit serial), `phone` (not a decimal), `phone_ten_digits`. |
 | a group named `value` | The part of the match that is masked; the rest is context (`серия 4508 номер 123456`). |
 
@@ -81,15 +81,28 @@ Id"), so `{"phone": "4951234567"}` is a phone, `{"article": "9123405678"}` and
 date of birth and `{"orderDate": "12.03.25"}` is not. Only the value is
 replaced; the name never is.
 
+A word for another kind of number inside the name names the whole field: the
+name's other words do not end its reach, only words in the value do. So
+`article_code`, `oem_code`, `order_ref`, `price_rub` and `ид` keep a bare
+`9123405678` as text, while `{"oem_code": "Петров 9123405678"}` is a phone. A
+name with both a phone word and such a word (`order_phone`, `phone_order`,
+«телефон для заказа») is a phone's: a leaked phone is the worse failure.
+
 A markdown pipe table in text (a query result rendered as a table) is read the
 same way: each body cell alone, with its header cell as the name. A table is a
 header row, a separator row of as many cells (`|---|:--:|`) and the rows below
 it up to a line with no pipe; a row with more or fewer cells than the header,
 and any line outside a table, is read as prose. Findings of the whole text that
 touch a cell give way to the cell's own, so prose above the table or another
-column never decides a cell. A cell's own words still count: under `article`,
-«тел. 4951234567» is a phone and a bare `9123405678` is not. The header row is
-read as ordinary text. The second pass sees the text as before.
+column does not decide a cell. A cell's own words still count: under `article`,
+«тел. 4951234567» is a phone and a bare `9123405678` is not. One exception: a
+pattern that needs a word (a passport, a birth date, a plate, a VIN, a city
+number) still finds it in another cell of the value's own row, so a table that
+lists fields one per row (`| паспорт | 4508 123456 |`) is masked; a header word
+that rules the pattern out (`артикул`) still wins. A birth word in prose above
+a table does not reach a column headed only «Дата»: that date stays text, a
+known limit. The header row is read as ordinary text. The second pass sees the
+text as before.
 
 The regex pass is precise but finds no names or addresses: on the 309-query
 trilingual benchmark it reaches micro precision 1.000 and recall 0.872, and its
