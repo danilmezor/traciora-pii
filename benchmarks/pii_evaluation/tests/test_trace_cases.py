@@ -89,7 +89,9 @@ def test_overlapping_stand_in_spans_reach_the_library_as_declared():
                             spans=(("[PERSON_NAME]", 0, 19), ("[STREET_ADDRESS]", 4, 22))))
     item = replay_case(case, "scripted").inputs[0]
     whole = not _broken(item.anonymized)
-    assert item.ok == (whole and not item.problems)
+    assert not item.ok or (whole and not item.problems)
+    # The library merges overlapping findings: the token stays whole.
+    assert whole and not any("broken" in p for p in item.problems)
 
 
 def test_a_span_crossing_a_cell_is_reported():

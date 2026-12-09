@@ -1435,7 +1435,7 @@
     - id: "02-invented-category"
       form: tool_arg
       writes:
-        - {id: tool, where: tool_arg, text: "клиент {{as:client_ref:Пётр Сидоров}}, авто {{as:car_plate_ref:А123ВС18}}", restores: ["Пётр Сидоров", "А123ВС18"]}
+        - {id: tool, where: tool_arg, text: "клиент {{as:client_ref:Пётр Сидоров}}, авто {{as:vehicle_ref:А123ВС18}}", restores: ["Пётр Сидоров", "А123ВС18"]}
         - {id: answer, where: answer, text: "авто {{as:pl_ref:А123ВС18}}, клиент {{as:pe_ref:Пётр Сидоров}}", restores: ["А123ВС18", "Пётр Сидоров"]}
     - id: "03-never-issued"
       form: tool_arg

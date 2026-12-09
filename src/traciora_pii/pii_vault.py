@@ -523,6 +523,21 @@ class PIIVaultStore:
             logger.warning("PII vault decryption failed for ref=%s", ref_token)
             return None
 
+    def session_tokens(self, session_scope_key: str) -> list[str]:
+        """Every token an active session issued, oldest first. Nothing is decrypted.
+
+        Ids are random per session, so this is what tells an id this session issued
+        from the same characters written anywhere else.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT tm.ref_token FROM token_map tm "
+                "JOIN session_context sc ON tm.session_scope_key = sc.session_scope_key "
+                "WHERE tm.session_scope_key = ? AND sc.status = 'active' ORDER BY tm.rowid",
+                (session_scope_key,),
+            ).fetchall()
+        return [row[0] for row in rows]
+
     def resolve_all_tokens(self, session_scope_key: str) -> dict[str, str]:
         """Return all ref_token → raw_value mappings for an active session."""
         with self._lock:

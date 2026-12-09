@@ -12,7 +12,7 @@ import unicodedata
 import weakref
 from collections.abc import Callable, Iterable, Iterator
 from functools import partial
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from ._detector_common import (
     NameWord,
@@ -37,6 +37,7 @@ from .pii_vault import (
     KnownValues,
     PIIVaultStore,
     _normalize_value,
+    _phone_digits_key,
 )
 
 if TYPE_CHECKING:
@@ -58,6 +59,39 @@ _RESTORABLE = re.compile(
 )
 
 
+# The other forms a model retypes a token in. The restore scans the text between
+# whole tokens for them; each is restored only when this session issued its id.
+_ID_DIGITS = r"[a-f0-9]{8}"
+_LOOSE_FORM = re.compile(
+    # A category of any spelling, a wrong or an invented one, or a cut token's tail
+    # (``ress_ref:``, ``ref:``, or ``:`` glued to the token before), before the id or
+    # before its digits alone.
+    rf"(?P<head>[a-z_]*ref:|(?<=[a-f0-9]{{8}}):(?=[a-z]{{2}}_))"
+    rf"(?:(?P<letters>[a-z]{{2}})_)?(?P<digits>{_ID_DIGITS})(?![a-f0-9])"
+    # The id alone: pe_1a2b3c4d.
+    rf"|(?<!\w)(?<!_ref:)(?P<bare_letters>[a-z]{{2}})_(?P<bare_digits>{_ID_DIGITS})(?!\w)"
+    # Its eight digits alone, never inside a longer identifier: a UUID, a version, a path.
+    rf"|(?<![\w#@])(?<!\w[-./:])(?P<lone_digits>{_ID_DIGITS})(?![\w@])(?![-./:]\w)"
+)
+# A ``_ref:`` piece left with no id after it.
+_REF_REMNANT = re.compile(r"[a-z_]*_ref:[a-z0-9_]*")
+
+
+class TokenShape(NamedTuple):
+    """A token shape the restore leaves in a text: where it is, as written, and its form.
+
+    *form* is ``token`` (a whole token of no id this session holds), ``ref`` (any
+    other ``…ref:`` form: a wrong or invented category, a cut tail), ``id`` (an id
+    alone), ``digits`` (eight digits this session issued that the restore could not
+    pick one id for) or ``remnant`` (a ``_ref:`` piece with no id).
+    """
+
+    start: int
+    end: int
+    text: str
+    form: str
+
+
 def _protected_refs(
     text: str, read_known: Callable[[], KnownValues],
 ) -> Iterator[tuple[re.Match[str], str | None]]:
@@ -77,6 +111,31 @@ def _protected_refs(
                 shorthand[short] = value.ref_token if held == value.ref_token else None
         if token in shorthand:
             yield match, shorthand[token]
+
+
+def _loose_forms(text: str, start: int, end: int, by_id: Callable[..., tuple[str | None, int]]
+                 ) -> Iterator[tuple[int, int, str | None, str, bool]]:
+    """The looser token forms in ``text[start:end]``, between whole tokens (see ``_token_forms``)."""
+    for match in _LOOSE_FORM.finditer(text, start):
+        if match.end() > end:
+            break
+        written = match.group()
+        if match.group("head") is not None:
+            head, letters = match.group("head"), match.group("letters")
+            category = head[:-len("_ref:")] if head.endswith("_ref:") else None
+            raw, fits = by_id(written, letters, match.group("digits"), category)
+            # ``client_ref:…`` or ``ref:st_…`` is a token's shape; ``ref:`` and eight
+            # digits no session issued is ordinary text (a git ref).
+            shape = category is not None or letters is not None or fits > 0
+            if raw is None and shape:
+                logger.warning("PII vault: unresolved ref token %s", written)
+            yield match.start(), match.end(), raw, "ref", shape
+        elif match.group("bare_digits") is not None:
+            raw, _ = by_id(written, match.group("bare_letters"), match.group("bare_digits"), None)
+            yield match.start(), match.end(), raw, "id", True
+        else:
+            raw, fits = by_id(written, None, match.group("lone_digits"), None)
+            yield match.start(), match.end(), raw, "digits", fits > 0
 
 
 def _normalize_input(text: str) -> str:
@@ -432,7 +491,7 @@ class PIIVirtualizer:
             if start < end:
                 # The detector's lemma describes its original span, never a clipped phone.
                 spans.append((start, end, finding.placeholder, finding.lemma if start == finding.start else None))
-        return spans
+        return _merge_overlaps(spans)
 
     def _substitute(self, scope: str, text: str, spans: list, names: dict[str, str]) -> str:
         """Put the tokens in: names as decided, every other span through the vault."""
@@ -590,17 +649,87 @@ class PIIVirtualizer:
         # A streaming slice retains context on both sides for word boundaries.
         parts = []
         pos = start
-        for match in _RESTORABLE.finditer(text, start):
-            if match.end() > end:
-                break
-            ref = match.group()
-            raw = self._vault.resolve_token(scope, ref)
-            if raw is None and ":" in ref:
-                logger.warning("PII vault: unresolved ref token %s", ref)
-            parts.extend((text[pos:match.start()], ref if raw is None else raw))
-            pos = match.end()
+        for left, right, raw, form, _ in self._token_forms(scope, text, start, end):
+            if raw is None:
+                continue
+            # A cut token's tail glued to the token before it reads as two values.
+            glued = form == "ref" and left > 0 and text[left - 1].isalnum()
+            parts.extend((text[pos:left], " " + raw if glued else raw))
+            pos = right
         parts.append(text[pos:end])
         return "".join(parts)
+
+    def token_shapes(self, session_scope_key: str, text: str) -> list[TokenShape]:
+        """The token shapes ``rehydrate_text`` leaves in *text*, and where, in order.
+
+        Pass the model's words as written, before the restore: a form the restore turns
+        back into a real value is not a shape, and a real value the restore puts in is
+        never read, so an email that looks like an id is never reported. Text already
+        restored can be passed too; then a restored value that looks like a token is.
+
+        A shape is a whole token of no id this session holds (another session's token,
+        an invented id), any other ``…_ref:`` form the restore cannot resolve, an id
+        alone (``pe_1a2b3c4d``) and a ``_ref:`` piece with no id. Eight characters alone,
+        or after a bare ``ref:``, are a shape only when this session issued them and the
+        restore could not pick one id: a commit hash, a UUID's part or a word is text.
+        """
+        if not text:
+            return []
+        shapes = []
+        covered = []
+        for left, right, raw, form, shape in self._token_forms(session_scope_key, text, 0, len(text)):
+            covered.append((left, right))
+            if raw is None and shape:
+                shapes.append(TokenShape(left, right, text[left:right], form))
+        for match in _REF_REMNANT.finditer(text):
+            if not any(left < match.end() and match.start() < right for left, right in covered):
+                shapes.append(TokenShape(match.start(), match.end(), match.group(), "remnant"))
+        return sorted(shapes)
+
+    def _token_forms(self, scope: str, text: str, start: int, end: int
+                     ) -> Iterator[tuple[int, int, str | None, str, bool]]:
+        """Every token form in ``text[start:end]``: its span, its value (None when left as
+        written), its form (see :class:`TokenShape`) and whether, left, it is a shape.
+
+        Whole tokens first; between them, the looser forms of ``_LOOSE_FORM``. A form is
+        restored only from an id this session issued. When several issued ids fit it, it
+        is left and logged, never guessed.
+        """
+        issued: dict[str, list[str]] | None = None
+
+        def by_id(written: str, letters: str | None, digits: str, category: str | None
+                  ) -> tuple[str | None, int]:
+            """The value of the one issued id that fits, and how many fit."""
+            nonlocal issued
+            if issued is None:
+                issued = {}
+                for token in self._vault.session_tokens(scope):
+                    issued.setdefault(token[-8:], []).append(token)
+            fits = [t for t in issued.get(digits, ()) if letters is None or t.split(":", 1)[1][:2] == letters]
+            if len(fits) > 1 and category:
+                # The category written settles it when it names exactly one of them.
+                fits = [t for t in fits if t.split("_ref:", 1)[0] == category] or fits
+            if len(fits) > 1:
+                logger.warning("PII vault: %d issued ids fit %s; left as written", len(fits), written)
+                return None, len(fits)
+            return (self._vault.resolve_token(scope, fits[0]) if fits else None), len(fits)
+
+        pos = start
+        for match in REF_TOKEN_PATTERN.finditer(text, start):
+            if match.end() > end:
+                break
+            yield from _loose_forms(text, pos, match.start(), by_id)
+            ref = match.group()
+            raw = self._vault.resolve_token(scope, ref)
+            if raw is None:
+                # A right id under a wrong category: phone_ref:pe_1a2b3c4d.
+                category, ident = ref.split("_ref:", 1)
+                raw, _ = by_id(ref, ident[:2], ident[3:], category)
+            if raw is None:
+                logger.warning("PII vault: unresolved ref token %s", ref)
+            yield match.start(), match.end(), raw, "token", True
+            pos = match.end()
+        yield from _loose_forms(text, pos, end, by_id)
 
     def rehydrate_structured(self, session_scope_key: str, payload: Any) -> Any:
         """Recursively rehydrate ref tokens in dicts, lists, and strings."""
@@ -878,6 +1007,38 @@ def _put_provisional(text: str, provisional: dict[str, str]) -> str:
         lambda m: provisional[m.group()], text)
 
 
+def _merge_overlaps(spans: list[tuple]) -> list[tuple]:
+    """Second-pass spans that overlap become one span: their union, under the longest one's type.
+
+    Written one over the other, two overlapping spans cut a token: the second is put
+    at offsets the first has already moved, and a piece such as ``ress_ref:st_…`` is
+    left in the text. The union rather than the longer span alone, so every character
+    a finding marked stays masked, as the regex layer's ``_merge_findings`` does.
+    Spans that only touch stay apart.
+    """
+    out: list[tuple] = []
+    group: list[tuple] = []
+    for span in sorted(spans, key=lambda s: (s[0], s[1])):
+        if group and span[0] < max(s[1] for s in group):
+            group.append(span)
+            continue
+        if group:
+            out.append(_union(group))
+        group = [span]
+    if group:
+        out.append(_union(group))
+    return out
+
+
+def _union(group: list[tuple]) -> tuple:
+    if len(group) == 1:
+        return group[0]
+    start, end = min(s[0] for s in group), max(s[1] for s in group)
+    longest = max(group, key=lambda s: s[1] - s[0])  # of equal lengths, the first
+    # A detector's lemma describes its own span only.
+    return start, end, longest[2], longest[3] if (longest[0], longest[1]) == (start, end) else None
+
+
 def _merged_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
     merged: list[tuple[int, int]] = []
     for start, end in sorted(spans):
@@ -972,14 +1133,30 @@ def _cut_name(text: str, start: int, end: int) -> list[tuple[int, int]]:
 
 def _exempt_pattern(values: Callable[[], Iterable[str]] | None) -> re.Pattern | None:
     """Each exempt value as a whole word in any letter case: people type a place's name in
-    whatever case comes to hand. An inflected or longer word is not the name and stays masked."""
+    whatever case comes to hand. An inflected or longer word is not the name and stays masked.
+
+    A Russian phone is exempt by its digits, in any format they are written in: «8 (912)
+    345-67-89», «+7 912 345 67 89» and «89123456789» are one number. A number that differs
+    in any digit, or runs on into more digits, is another number and stays masked."""
     if values is None:
         return None
     names = sorted(filter(None, {_normalize_input(value) for value in values()}), key=len, reverse=True)
     if not names:
         return None
-    union = "|".join(map(re.escape, names))
+    phones = sorted({_exempt_phone(key) for key in map(_phone_digits_key, names) if key is not None})
+    union = "|".join(phones + list(map(re.escape, names)))
     return _compile_uncached(rf"(?<!\w)(?=({union})(?!\w))", re.IGNORECASE)
+
+
+_PHONE_SEPARATORS = r"[\s\-().]*"
+
+
+def _exempt_phone(key: str) -> str:
+    """A phone's ten national digits in any of the formats ``_phone_digits_key`` reads as one
+    number: with +7, 7 or 8 before them or nothing, and spaces, dashes, dots or brackets
+    between any two digits."""
+    digits = _PHONE_SEPARATORS.join(key[1:])
+    return rf"(?:(?:\+\s*7|[78]){_PHONE_SEPARATORS}|\(\s*)?{digits}(?!\d)"
 
 
 def _exempt_spans(text: str, exempt: re.Pattern | None) -> list[tuple[int, int]]:
@@ -1211,13 +1388,26 @@ class StreamingRefRehydrator:
         self._virtualizer = virtualizer
         self._session_scope_key = session_scope_key
         self._buffer = ""
-        self._left = ""  # five original characters for the _ref: lookbehind
+        self._left = ""  # original characters before the buffer, for the look-behinds
 
     # Partial ref detection: matches incomplete ref token at end of buffer.
     # Derived from the same policy that builds REF_TOKEN_PATTERN so the two
     # matchers can't drift as the taxonomy evolves (see
     # policies.loader.build_partial_ref_token_pattern).
     _PARTIAL_RE = PARTIAL_REF_TOKEN_PATTERN
+    # The start of the other forms the restore reads (see ``_LOOSE_FORM``), each held
+    # for the next chunk or the end: a Latin word that may become a category (any
+    # spelling: ``client_ref:``), a cut tail glued to an id, anything after a ``ref:``,
+    # digits that may become an id's eight, and those eight with the one character
+    # after them that does not yet say whether a longer identifier goes on.
+    _PARTIAL_LOOSE_RE = re.compile(
+        r"(?:(?<![a-z0-9_])[a-z_]+|(?<=[a-f0-9]{8})(?:[a-z_]+|:(?:[a-z]{1,2}(?:_[a-f0-9]{0,8})?)?)"
+        r"|(?:(?<![a-z0-9])|(?<=[a-f0-9]{8}))[a-z_]*ref:(?:[a-z]{1,2}(?:_[a-f0-9]{0,8})?|[a-f0-9]{1,8})?"
+        r"|(?<![\w#@])(?<!\w[-./:])[a-f0-9]{1,8}"
+        r"|(?<![\w#@])(?<!\w[-./:])[a-f0-9]{8}[-./:])\Z"
+    )
+    # Characters of emitted text kept for the patterns' look-behinds (eight id digits).
+    _LEFT_CONTEXT = 8
 
     def feed(self, chunk: str) -> str:
         """Feed a chunk from the stream. Returns safe-to-emit rehydrated text."""
@@ -1232,8 +1422,18 @@ class StreamingRefRehydrator:
         if partial and not REF_TOKEN_PATTERN.fullmatch(partial.group()):
             # A complete bare ID also waits for its right boundary or EOF.
             end = partial.start()
+        loose = self._PARTIAL_LOOSE_RE.search(text, start)
+        if loose and loose.start() < end and not REF_TOKEN_PATTERN.fullmatch(loose.group()):
+            end = loose.start()
+        # Never cut a whole token: what waits starts at the token's start.
+        for token in REF_TOKEN_PATTERN.finditer(text, start):
+            if token.start() >= end:
+                break
+            if end < token.end():
+                end = token.start()
+                break
         self._buffer = text[end:]
-        self._left = text[max(0, end - len("_ref:")):end]
+        self._left = text[max(0, end - self._LEFT_CONTEXT):end]
         return self._virtualizer._rehydrate_range(self._session_scope_key, text, start, end)
 
     def flush(self) -> str:
