@@ -33,11 +33,14 @@ WHERES = ("answer", "tool_arg")
 #   {{bare:VALUE}}      its id without the category (pe_1a2b3c4d)
 #   {{hex:VALUE}}       its eight hex digits alone
 #   {{as:PREFIX:VALUE}} PREFIX glued to its id: a wrong category (pl_ref:pl_1a2b3c4d) or
-#                       a cut token's tail (ress_ref:st_1a2b3c4d)
+#                       a cut token's tail (ress_ref:st_1a2b3c4d, :pe_1a2b3c4d)
+#   {{ashex:PREFIX:VALUE}} PREFIX glued to its eight hex digits: the id without its two
+#                       letters (person_name_ref:1a2b3c4d) or under letters not its own
+#                       (person_name_ref:pe_ before a plate's digits)
 #   {{foreign:VALUE}}   a full token for VALUE minted in another session
 #   {{foreignbare:VALUE}} that token's id without the category
 TEMPLATE = re.compile(
-    r"\{\{(?P<kind>tok|bare|hex|as|foreign|foreignbare):(?:(?P<prefix>[a-z_]*ref:))?(?P<value>[^}]+)\}\}")
+    r"\{\{(?P<kind>tok|bare|hex|ashex|as|foreign|foreignbare):(?:(?P<prefix>:|(?:[a-z_]*ref:)?(?:[a-z]{2}_)?))?(?P<value>[^}]+)\}\}")
 
 _CASE_ID = re.compile(r"^trace-[ABC]\d+[a-z]?-[a-z0-9-]+$")
 
@@ -49,6 +52,7 @@ class Write:
     where: str                              # "answer" (rehydrate_text) | "tool_arg" (the tool broker)
     text: str                               # with templates
     restores: Tuple[str, ...]               # values the restored text must hold
+    unchanged: bool = False                 # the restore must leave the text exactly as written
 
 
 @dataclass(frozen=True)
@@ -113,7 +117,8 @@ def load_trace_cases(path: Path = TRACE_YAML) -> Tuple[TraceCase, ...]:
         seen.add(case_id)
         inputs = []
         for raw in entry["inputs"]:
-            writes = tuple(Write(str(w["id"]), w["where"], w["text"], tuple(w.get("restores") or ()))
+            writes = tuple(Write(str(w["id"]), w["where"], w["text"], tuple(w.get("restores") or ()),
+                                 bool(w.get("unchanged")))
                            for w in raw.get("writes") or ())
             item = TraceInput(
                 id=str(raw["id"]), form=raw["form"], text=raw.get("text", ""), payload=raw.get("payload"),
@@ -164,6 +169,8 @@ def _check_input(case_id: str, item: TraceInput) -> None:
     for write in item.writes:
         if write.where not in WHERES:
             raise ValueError(f"{where}: unknown write target {write.where!r}")
+        if write.unchanged and write.restores:
+            raise ValueError(f"{where}: a write left unchanged restores nothing")
 
 
 def placeholder_category(placeholder: str) -> str:

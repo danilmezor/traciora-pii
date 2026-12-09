@@ -961,6 +961,75 @@
       text: "мой номер 8 912 345-67-89"
       mask: [["8 912 345-67-89", phone]]
 
+- id: trace-B13-own-phone-any-format
+  section: B
+  bucket: hard_negative
+  pass: regex
+  re_enacts: "B13 own, plan row O1"
+  holds: "The business's own phone, exempt in one format, stays text in any format it is written in; a customer's phone that differs in one digit is masked"
+  exempt: ["+7 (912) 345-67-89"]
+  inputs:
+    - id: "01"
+      form: chat
+      text: "Наш телефон 8 (912) 345-67-89, звоните с 9 до 18."
+      keep: ["8 (912) 345-67-89"]
+    - id: "02"
+      form: web
+      text: "Запись по номеру +7 912 345 67 89"
+      keep: ["+7 912 345 67 89"]
+    - id: "03"
+      form: sql
+      text: "| phone | 89123456789 |"
+      keep: ["89123456789"]
+    - id: "04"
+      form: chat
+      text: "Звоните: +7 (912) 345-67-89"
+      keep: ["+7 (912) 345-67-89"]
+    - id: "05"
+      form: chat
+      text: "мой номер 8 (912) 345-67-80"
+      mask: [["8 (912) 345-67-80", phone]]
+    - id: "06"
+      form: chat
+      text: "перезвоните на +7 912 345 67 98"
+      mask: [["+7 912 345 67 98", phone]]
+    - id: "07"
+      form: transcript
+      text: "Наш номер 8 912 345-67-89, а клиента 8 912 345-67-88."
+      keep: ["8 912 345-67-89"]
+      mask: [["8 912 345-67-88", phone]]
+    - id: "08"
+      form: sql
+      text: "| caller | 89123456789 |\n| callee | 89123456780 |"
+      keep: ["89123456789"]
+      mask: [["89123456780", phone]]
+
+- id: trace-B15-own-street-inside-an-address
+  section: B
+  bucket: hard_negative
+  pass: name
+  re_enacts: "B15, plan row O1 (the twin)"
+  holds: "The business's own street and house, exempt as written, stay text; a customer's address that holds them and more is masked whole"
+  exempt: ["Лесной, 12"]
+  inputs:
+    - id: "01"
+      form: chat
+      text: "Ждём вас в филиале на Лесной, 12."
+      spans: [["[STREET_ADDRESS]", "Лесной, 12"]]
+      keep: ["Лесной, 12"]
+    - id: "02"
+      form: chat
+      text: "я живу на Лесной, 12, кв. 5"
+      spans: [["[STREET_ADDRESS]", "Лесной, 12, кв. 5"]]
+      mask: [["Лесной, 12, кв. 5", street_address]]
+    - id: "03"
+      form: chat
+      text: "я живу на Лесной, 12, кв. 5"
+      spans: [["[STREET_ADDRESS]", "Лесной, 12"]]
+      mask: [["Лесной, 12, кв. 5", street_address]]
+      limit: true
+      only: [scripted]
+
 # ======================================================================
 # C. Tokens after they were made
 # ======================================================================
@@ -1282,3 +1351,125 @@
       writes:
         - {id: answer, where: answer, text: "на {{tok:Анна Котова}}{{as:_ref:улица Лесная, 5}} записались"}
         - {id: tool, where: tool_arg, text: "на {{tok:Анна Котова}}{{as:_ref:улица Лесная, 5}}"}
+
+- id: trace-C4b-id-without-its-letters
+  section: C
+  bucket: tool_fidelity
+  pass: regex
+  re_enacts: "identity-and-tokens shape 1; plan row T3"
+  holds: "A token whose id lost its two letters restores when this session issued the id; an id it never issued, or one under letters that are not its own, is left as written"
+  seed:
+    - ["[PERSON_NAME]", "Пётр Сидоров"]
+    - ["[LICENSE_PLATE]", "А123ВС18"]
+  inputs:
+    - id: "01-no-letters"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "Ответьте {{ashex:person_name_ref:Пётр Сидоров}} сегодня.", restores: ["Пётр Сидоров"]}
+        - {id: tool, where: tool_arg, text: "найти {{ashex:person_name_ref:Пётр Сидоров}}", restores: ["Пётр Сидоров"]}
+    - id: "02-no-letters-wrong-category"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "авто {{ashex:plate_ref:А123ВС18}} готово, клиент {{ashex:phone_ref:Пётр Сидоров}}", restores: ["А123ВС18", "Пётр Сидоров"]}
+    - id: "03-never-issued"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "Ответьте person_name_ref:5e1f0a93 сегодня.", unchanged: true}
+        - {id: tool, where: tool_arg, text: "найти person_name_ref:5e1f0a93", unchanged: true}
+    - id: "04-letters-not-its-own"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "клиент {{ashex:person_name_ref:pe_А123ВС18}}", unchanged: true}
+        - {id: tool, where: tool_arg, text: "авто {{ashex:pe_А123ВС18}}", unchanged: true}
+
+- id: trace-C4c-eight-characters-no-session-issued
+  section: C
+  bucket: tool_fidelity
+  pass: regex
+  re_enacts: "plan row T3, the twins of C4's bare hex"
+  holds: "An eight-character word no session issued, or an issued one glued into a longer identifier, is never touched by a restore"
+  seed:
+    - ["[PERSON_NAME]", "Пётр Сидоров"]
+  inputs:
+    - id: "01-commit"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "Исправлено в коммите 3f9c2a1b, см. 3f9c2a1b7d.", unchanged: true}
+        - {id: tool, where: tool_arg, text: "git show 3f9c2a1b", unchanged: true}
+    - id: "02-uuid"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "заказ 550e8400-e29b-41d4-a716-446655440000 закрыт", unchanged: true}
+        - {id: tool, where: tool_arg, text: "SELECT * FROM orders WHERE id = '550e8400-e29b-41d4-a716-446655440000'", unchanged: true}
+    - id: "03-colour-word-date"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "цвет #a1b2c3d4, метка deadbeef, дата 20261209", unchanged: true}
+    - id: "04-issued-inside-uuid"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "заказ {{hex:Пётр Сидоров}}-e29b-41d4-a716-446655440000 закрыт", unchanged: true}
+        - {id: tool, where: tool_arg, text: "id = '{{hex:Пётр Сидоров}}-e29b-41d4-a716-446655440000'", unchanged: true}
+    - id: "05-issued-glued"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "ключ x{{hex:Пётр Сидоров}} и {{hex:Пётр Сидоров}}9 и v1.{{hex:Пётр Сидоров}}", unchanged: true}
+
+- id: trace-C6b-any-category-before-an-id
+  section: C
+  bucket: tool_fidelity
+  pass: regex
+  re_enacts: "identity-and-tokens shape 3; plan row T3 (the looser _ref: scan)"
+  holds: "A right id under a wrong or invented category restores when this session issued it; the same shapes with an id it never issued, or a token of another session, are left as written"
+  seed:
+    - ["[PERSON_NAME]", "Пётр Сидоров"]
+    - ["[LICENSE_PLATE]", "А123ВС18"]
+  seed_foreign:
+    - ["[PERSON_NAME]", "Анна Котова"]
+  inputs:
+    - id: "01-real-wrong-category"
+      form: tool_arg
+      writes:
+        - {id: tool, where: tool_arg, text: "клиент {{as:phone_ref:Пётр Сидоров}}, авто {{as:person_name_ref:А123ВС18}}", restores: ["Пётр Сидоров", "А123ВС18"]}
+        - {id: answer, where: answer, text: "клиент {{as:email_ref:Пётр Сидоров}}", restores: ["Пётр Сидоров"]}
+    - id: "02-invented-category"
+      form: tool_arg
+      writes:
+        - {id: tool, where: tool_arg, text: "клиент {{as:client_ref:Пётр Сидоров}}, авто {{as:car_plate_ref:А123ВС18}}", restores: ["Пётр Сидоров", "А123ВС18"]}
+        - {id: answer, where: answer, text: "авто {{as:pl_ref:А123ВС18}}, клиент {{as:pe_ref:Пётр Сидоров}}", restores: ["А123ВС18", "Пётр Сидоров"]}
+    - id: "03-never-issued"
+      form: tool_arg
+      writes:
+        - {id: tool, where: tool_arg, text: "клиент client_ref:pe_5e1f0a93, авто pl_ref:pl_5e1f0a93", unchanged: true}
+        - {id: answer, where: answer, text: "клиент phone_ref:pe_5e1f0a93", unchanged: true}
+    - id: "04-another-session"
+      form: tool_arg
+      writes:
+        - {id: tool, where: tool_arg, text: "клиент {{foreign:Анна Котова}}", unchanged: true}
+        - {id: answer, where: answer, text: "клиент {{foreignbare:Анна Котова}}", unchanged: true}
+
+- id: trace-C10b-fragment-forms
+  section: C
+  bucket: tool_fidelity
+  pass: regex
+  re_enacts: "identity-and-tokens second round section 1; the remnants C1b leaves"
+  holds: "A cut token's tail restores when this session issued its id, glued to a token or standing alone; a tail with an id it never issued is left as written"
+  seed:
+    - ["[STREET_ADDRESS]", "улица Лесная, 5"]
+    - ["[PERSON_NAME]", "Анна Котова"]
+  inputs:
+    - id: "01-alone"
+      form: transcript
+      writes:
+        - {id: answer, where: answer, text: "записались на {{as:ress_ref:улица Лесная, 5}} к девяти", restores: ["улица Лесная, 5"]}
+        - {id: tool, where: tool_arg, text: "филиал {{as:eet_address_ref:улица Лесная, 5}}", restores: ["улица Лесная, 5"]}
+    - id: "02-colon-tail"
+      form: transcript
+      writes:
+        - {id: answer, where: answer, text: "Записались на {{tok:улица Лесная, 5}}{{as::Анна Котова}}, бокс 1", restores: ["улица Лесная, 5", "Анна Котова"]}
+    - id: "03-never-issued"
+      form: transcript
+      writes:
+        - {id: answer, where: answer, text: "на ress_ref:st_5e1f0a93 записались", unchanged: true}
+        - {id: tool, where: tool_arg, text: "филиал eet_address_ref:5e1f0a93", unchanged: true}
+

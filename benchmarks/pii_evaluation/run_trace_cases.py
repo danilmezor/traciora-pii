@@ -135,7 +135,7 @@ def _expand(text: str, own: Dict[str, str], foreign: Dict[str, str]) -> str:
         token = table[value]
         ident = token.split(":", 1)[1]
         return {"tok": token, "foreign": token, "bare": ident, "foreignbare": ident, "hex": ident.split("_", 1)[1],
-                "as": f"{prefix}{ident}"}[kind]
+                "as": f"{prefix}{ident}", "ashex": f"{prefix}{ident.split('_', 1)[1]}"}[kind]
     return TEMPLATE.sub(put, text)
 
 
@@ -337,6 +337,12 @@ def _replay_input(virt, vault, scope: str, item: TraceInput, scripted: Optional[
                 status = f"refused: {exc}" if named else f"not delivered: {exc}"
                 seen.writes.append(WriteSeen(write.id, write.where, written, "", status, named))
                 continue
+        if write.unchanged:
+            # An id no session issued, or one written where it cannot be a token: never touched.
+            ok = restored == written
+            seen.writes.append(WriteSeen(write.id, write.where, written, restored,
+                                         "kept as written" if ok else "changed", ok))
+            continue
         idents = {tok.rsplit("_", 1)[1] for tok in own.values()}
         left = [h for h in idents if h in restored]
         missing = [v for v in write.restores if v not in restored]
