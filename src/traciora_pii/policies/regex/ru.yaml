@@ -145,12 +145,6 @@ patterns:
     keyword_anchors: &birth_words [рожд, родил, родивш, 'д.р.', 'д. р.', др$, 'д/р', 'г.р.', 'г. р.', born, birth, bday, bdate, dob$, 'd.o.b', geboren, 'geb.', geb$, geburt]
     keyword_match: word
 
-  - name: date_alone
-    placeholder: '[DATE]'
-    # A date that is the whole value, as a structured leaf is, is masked on its
-    # own ({"birth_date": "1985-03-12"}): the key is not part of the text, so a
-    # birth date there has no birth word to stand beside.
-    pattern: '\A\s*(?P<value>(?:\d{1,2}[./-]\d{1,2}[./-](?:19\d{2}|200\d|201[0-5]|\d{2})|(?:19\d{2}|200\d|201[0-5])[./-]\d{1,2}[./-]\d{1,2}))\s*\Z'
 
   - name: email
     placeholder: '[EMAIL]'
@@ -183,7 +177,7 @@ patterns:
     keyword_anchors: *card_words
     keyword_required: false
     keyword_match: word
-    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, identifier, идентификатор]
+    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, identifier, идентификатор, article]
 
   - name: ip
     placeholder: '[IP]'
@@ -226,7 +220,7 @@ patterns:
     keyword_anchors: &phone_words [тел, tel, моб, сотов, звони, звонок, звонк, позвони, перезвони, дозвони, созвони, связи$, свяж, контакт, факс, абонент, whatsapp, ватсап, вотсап, viber, вайбер, 'мой номер', 'с номера', 'на номер', phone, call, mobile, cell, fax, contact, reach, sms, msisdn, hotline, helpline, kontakt, kontaktier, ruf, anruf, rückruf, rückfrage, erreich, melde, unter$, notruf, handy, mobil, festnetz]
     keyword_required: false
     keyword_match: word
-    negative_anchors: &not_phone_words [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, identifier, идентификатор]
+    negative_anchors: &not_phone_words [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, identifier, идентификатор, article]
 
   - name: ru_mobile_seven
     placeholder: '[PHONE]'
@@ -313,20 +307,13 @@ patterns:
     # a plate on its own. «в 155 Нм» has no region and mixed case.
     pattern: '(?<!\w)(?-i:[АВЕКМНОРСТУХ]\s?\d{3}\s?[АВЕКМНОРСТУХ]{2}\s?\d{2,3})(?:\s?RUS)?(?!\w)'
 
-  - name: ru_license_plate_alone
-    placeholder: '[LICENSE_PLATE]'
-    # A spaced Cyrillic plate with its region that is the whole value, as a
-    # structured leaf is ({"gosnomer": "а 123 вс 77"}): the key is not part
-    # of the text.
-    pattern: '\A\s*(?P<value>[АВЕКМНОРСТУХ]\s?\d{3}\s?[АВЕКМНОРСТУХ]{2}\s?\d{2,3}(?:\s?RUS)?)\s*\Z'
-
   - name: ru_license_plate_spaced
     placeholder: '[LICENSE_PLATE]'
     # Spaced in lowercase, with no region, or in lowercase Latin (a123bc 18), a
     # plate needs a plate word: «с 100 на 200», «в 155 Нм» and a hex id
     # (e123ab45) have the same shape.
     pattern: '(?<!\w)[АВЕКМНОРСТУХABEKMHOPCTYX]\s?\d{3}\s?[АВЕКМНОРСТУХABEKMHOPCTYX]{2}(?:\s?\d{2,3}(?:\s?RUS)?)?(?!\w)'
-    keyword_anchors: [госномер, 'гос.номер', 'гос. номер', 'гос номер', 'г/н', 'г.н.', 'г. н.', грз, 'номер машины', 'номер авто', 'номер автомобиля', номер, знак, машин, авто, gosnomer, plate, kennzeichen]
+    keyword_anchors: [госномер, 'гос.номер', 'гос. номер', 'гос номер', 'г/н', 'г.н.', 'г. н.', грз, 'номер машины', 'номер авто', 'номер автомобиля', номер, знак, машин, авто, gosnomer, 'car number', 'vehicle number', plate, kennzeichen]
     keyword_match: word
 
   - name: iban

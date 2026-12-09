@@ -209,13 +209,38 @@ def configured_detectors(config: PIIConfig) -> tuple[PIIDetector, ...]:
                                    [config.detector.regex_policy or "ru"]))
 
 
+_KEY_SEPARATORS = re.compile(r"[\W_]+")
+_KEY_CAMEL_STEP = re.compile(r"(?<=[a-zа-яё\d])(?=[A-ZА-ЯЁ])")
+
+
+def key_words(key: str) -> str:
+    """A field name as the words a pattern's context reads: snake_case, camelCase,
+    kebab-case and spaced names alike (``oldPrice`` -> ``old Price``,
+    ``birth_date`` -> ``birth date``, ``Дата рождения`` stays)."""
+    return " ".join(_KEY_SEPARATORS.sub(" ", _KEY_CAMEL_STEP.sub(" ", key)).split())
+
+
 def detect_pii(
     text: str, detectors: Iterable[PIIDetector] | None = None, *,
     excluded_categories: Iterable[str] | None = None,
     config: PIIConfig | None = None,
+    context: str | None = None,
 ) -> list[PIIFinding]:
+    """Regex findings in *text*.
+
+    *context* is a structured value's field name. The patterns read it as if the
+    text were written ``<key>: <value>``: its words count as keywords and negative
+    words, but nothing in it is ever a finding, and spans stay *text*'s own.
+    """
     if not text:
         return []
+    words = key_words(context) if context else ""
+    if words:
+        prefix = words + ": "
+        return [PIIFinding(f.detector, f.start - len(prefix), f.end - len(prefix), f.placeholder)
+                for f in detect_pii(prefix + text, detectors, excluded_categories=excluded_categories,
+                                    config=config)
+                if f.start >= len(prefix)]
 
     from ._masking_policy import category_is_excluded, resolve_exclusions
     excluded = resolve_exclusions(

@@ -220,9 +220,8 @@ def _render_datasheet_md(
 # keyword-anchored (the regex won't fire on a bare value lacking the
 # keyword) and belong in the soft tier despite having an empty
 # ``keyword_anchors`` list. Add a pattern's ``name`` here when adding such
-# a pattern to a policy. A pattern that fires only on a whole value
-# (``\A…\Z``, a structured leaf) is gated the same way.
-_INLINE_KEYWORD_PATTERN_NAMES = {"ru_inn", "passport_series", "date_alone", "ru_license_plate_alone"}
+# a pattern to a policy.
+_INLINE_KEYWORD_PATTERN_NAMES = {"ru_inn", "passport_series"}
 
 
 def _classify_placeholders(regex_policy) -> Tuple[Set[str], Set[str]]:

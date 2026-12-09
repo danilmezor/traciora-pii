@@ -56,13 +56,11 @@ values they resemble are still masked:
   phone word. A German mobile needs none.
 - A Russian plate is letters, digits and letters written together, in Cyrillic
   or in Latin capitals, never inside a word; spaced in Cyrillic capitals with
-  its region (А 123 ВС 77); or spaced, as the whole value of a field. Spaced
-  in lowercase anywhere else, or in lowercase Latin, it needs a plate word:
-  «с 100 на 200» has its shape.
+  its region (А 123 ВС 77). Spaced in lowercase, or in lowercase Latin, it
+  needs a plate word: «с 100 на 200» has its shape.
 - A card is grouped as printed, or is 16 to 19 digits standing alone in one
   run or two groups, or has a card word; Luhn always. A date is a date of
-  birth beside a birth word (рожд, др, д/р, geb, dob, bday) or as the whole
-  value of a field. An IBAN must pass mod 97, unbroken or in groups of four.
+  birth beside a birth word (рожд, др, д/р, geb, dob, bday). An IBAN must pass mod 97, unbroken or in groups of four.
   A VIN has a VIN word, a right check digit, or a letter no hex digit has and
   a four-digit serial. A Russian passport number needs «паспорт» or «выдан»,
   or is written «серия … номер …».
@@ -73,6 +71,15 @@ phone whose digits are split by other words or by a turn of dialogue, or said
 in number words, is a known limit: a pattern that masked short digit groups
 would also take prices, quantities and times. So is a date straight after a
 name with no birth word: the regex pass does not know names.
+
+A value in a structured tool result (`anonymize_structured`) is read with the
+name of the field it sits under, as if it were written `<key>: <value>`; a value
+in a list takes the nearest name above it. The name is split into words
+(`oldPrice` reads "old Price", `birth_date` "birth date", `callerId` "caller
+Id"), so `{"phone": "4951234567"}` is a phone, `{"article": "9123405678"}` and
+`{"oldPrice": "812 345 6789"}` stay text, `{"birthDate": "1985-03-12"}` is a
+date of birth and `{"orderDate": "12.03.25"}` is not. Only the value is
+replaced; the name never is.
 
 The regex pass is precise but finds no names or addresses: on the 309-query
 trilingual benchmark it reaches micro precision 1.000 and recall 0.872, and its

@@ -357,7 +357,8 @@ class PIIVirtualizer:
         return self._anonymize_many(session_scope_key, [text], exempt, predicted)[0]
 
     def _anonymize_many(self, scope: str, texts: list[str], exempt: re.Pattern | None,
-                        predicted: dict[str, list] | None = None) -> list[str]:
+                        predicted: dict[str, list] | None = None,
+                        keys: list[str | None] | None = None) -> list[str]:
         """Anonymize the texts of one message or tool result together.
 
         Each text goes through the known-value pass, the regex layer and the
@@ -373,8 +374,8 @@ class PIIVirtualizer:
         # that joins adjacent names then still sees him apart from her.
         provisional: dict[str, str] = {}
         staged = []
-        for text in texts:
-            result, spans = self._stage_text(scope, text, exempt, predicted, deferred, provisional)
+        for text, key in zip(texts, keys or [None] * len(texts), strict=True):
+            result, spans = self._stage_text(scope, text, exempt, predicted, deferred, provisional, key)
             staged.append((result, spans))
             for start, end, placeholder, *_ in spans:
                 if placeholder == "[PERSON_NAME]" and result[start:end] not in provisional:
@@ -407,7 +408,7 @@ class PIIVirtualizer:
 
     def _stage_text(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
                     predicted: dict[str, list] | None, deferred: list | None = None,
-                    provisional: dict[str, str] | None = None) -> tuple[str, list]:
+                    provisional: dict[str, str] | None = None, key: str | None = None) -> tuple[str, list]:
         """One text through every pass but the name decisions: the text, and the
         second pass's spans in it (names undecided)."""
         if not text:
@@ -423,7 +424,7 @@ class PIIVirtualizer:
         # If clipping puts another ref beside a shorthand, its original word
         # boundary disappears. Give it its full spelling while it still has one.
         text = self._expand_known_shorthand(session_scope_key, text)
-        merged = self._regex_findings(session_scope_key, text, exempt)
+        merged = self._regex_findings(session_scope_key, text, exempt, key)
 
         # Build result from right to left to preserve offsets. One vault
         # transaction for the whole loop: one commit, nothing left on failure.
@@ -461,8 +462,11 @@ class PIIVirtualizer:
                 text = text[:match.start()] + full + text[match.end():]
         return text
 
-    def _regex_findings(self, scope: str, text: str, exempt: re.Pattern | None) -> list[PIIFinding]:
-        findings = detect_pii(text, excluded_categories=self._excluded_categories, config=self._config)
+    def _regex_findings(self, scope: str, text: str, exempt: re.Pattern | None,
+                        key: str | None = None) -> list[PIIFinding]:
+        # A structured leaf's field name is its context: "phone", "oldPrice", "birth_date".
+        findings = detect_pii(text, excluded_categories=self._excluded_categories, config=self._config,
+                              context=key)
         if not findings:
             return []
         read_known = partial(self._vault.known_values, scope)
@@ -656,7 +660,12 @@ class PIIVirtualizer:
                     # A speculative input can differ from what the ordered
                     # pass will see. Retry actual inputs without logging text.
                     logger.warning("PII detector batch failed (%s); retrying actual inputs", type(exc).__name__)
-        return self._map_together(self._walk, payload, session_scope_key, exempt, predicted)
+        # Each leaf is read with its field's name (see _walk_keyed); only the value changes.
+        texts: list[str] = []
+        keys: list[str | None] = []
+        self._walk_keyed(payload, lambda text, key: (texts.append(text), keys.append(key)) and text)
+        results = iter(self._anonymize_many(session_scope_key, texts, exempt, predicted, keys))
+        return self._walk_keyed(payload, lambda _text, _key: next(results))
 
     def _map_together(self, mapper, payload: Any, scope: str, exempt: re.Pattern | None,
                       predicted: dict[str, list] | None = None) -> Any:
@@ -797,6 +806,20 @@ class PIIVirtualizer:
     # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _walk_keyed(obj: Any, transform: callable, key: str | None = None) -> Any:
+        """``_walk`` that hands each string the name of the field it sits under:
+        a dict's key, or the nearest one above a list (``{"phones": ["…"]}``)."""
+        if isinstance(obj, str):
+            return transform(obj, key)
+        if isinstance(obj, dict):
+            return {k: PIIVirtualizer._walk_keyed(v, transform, k if isinstance(k, str) else key)
+                    for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            result = [PIIVirtualizer._walk_keyed(item, transform, key) for item in obj]
+            return type(obj)(result) if isinstance(obj, tuple) else result
+        return obj
 
     @staticmethod
     def _walk(obj: Any, transform: callable) -> Any:

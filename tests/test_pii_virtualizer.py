@@ -569,3 +569,21 @@ def test_known_phone_token_beside_uuid_preserves_both(vault, scope, monkeypatch)
     safe = pii.anonymize_text(scope, phone + identifier)
     assert safe == token + identifier
     assert pii.rehydrate_text(scope, safe) == phone + identifier
+
+
+def test_structured_values_are_read_with_their_field_names(vault, scope):
+    from traciora_pii.config import PIIConfig
+
+    payload = {"rows": [{"order_id": "9123405678", "phone": "4951234567", "orderDate": "12.03.25",
+                         "birthDate": "1985-03-12", "oldPrice": "812 345 6789"}],
+               "phones": ["8124567890"], "meta": {"note": "с 100 на 200"}}
+    config = PIIConfig().with_overrides({"detector": {"regex_policies": ["ru", "en", "de"]}})
+    pii = PIIVirtualizer(vault, config=config)
+    masked = pii.anonymize_structured(scope, payload)
+    row = masked["rows"][0]
+    assert set(row) == set(payload["rows"][0])
+    assert row["order_id"] == "9123405678" and row["orderDate"] == "12.03.25"
+    assert row["oldPrice"] == "812 345 6789" and masked["meta"] == {"note": "с 100 на 200"}
+    assert REF_TOKEN_PATTERN.fullmatch(row["phone"]) and REF_TOKEN_PATTERN.fullmatch(row["birthDate"])
+    assert REF_TOKEN_PATTERN.fullmatch(masked["phones"][0])
+    assert pii.rehydrate_structured(scope, masked) == payload

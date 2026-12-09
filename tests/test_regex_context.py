@@ -5,7 +5,7 @@ Every value is made up.
 """
 import pytest
 
-from traciora_pii.pii import detect_pii, word_anchor_pattern
+from traciora_pii.pii import detect_pii, key_words, word_anchor_pattern
 from traciora_pii.policies import validators
 from traciora_pii.policies.loader import compile_multi_regex_policy, compile_regex_policy
 from traciora_pii.policies.schemas import RegexPolicy
@@ -174,12 +174,10 @@ def test_a_negative_word_reaches_past_punctuation_and_a_label(product, text):
     ("030 1234 5678", "030 1234 5678", "[PHONE]"),
     ("А 123 ВС 77", "А 123 ВС 77", "[LICENSE_PLATE]"),
     ("машина а 123 вс 77", "а 123 вс 77", "[LICENSE_PLATE]"),
-    ("а 123 вс 77", "а 123 вс 77", "[LICENSE_PLATE]"),
     ("XTA210990Y2765432", "XTA210990Y2765432", "[VIN]"),
     ("Вот данные: WVWZZZ1KZAW123456, 2019", "WVWZZZ1KZAW123456", "[VIN]"),
     ("др 12.03.1985", "12.03.1985", "[DATE]"),
     ("geb 12.03.1985", "12.03.1985", "[DATE]"),
-    ("1985-03-12", "1985-03-12", "[DATE]"),
     ("4276 380123456787", "4276 380123456787", "[CARD]"),
 ])
 def test_the_review_values_are_found(product, text, value, placeholder):
@@ -198,3 +196,40 @@ def test_the_review_look_alikes_stay_text(product, text):
                                       ("5D41402ABC4B2A76B", False), ("ABCDEF0123456789A", False)])
 def test_vin_reads_a_serial_or_a_check_digit(value, ok):
     assert validators.vin(value) is ok
+
+
+# ---- a structured value read with its field's name ------------------------------
+
+@pytest.mark.parametrize("key,words", [
+    ("oldPrice", "old Price"), ("birth_date", "birth date"), ("callerId", "caller Id"),
+    ("Дата рождения", "Дата рождения"), ("contact-phone", "contact phone"), ("phone2", "phone2"),
+])
+def test_a_field_name_reads_as_words(key, words):
+    assert key_words(key) == words
+
+
+@pytest.mark.parametrize("key,value,placeholder", [
+    ("phone", "4951234567", "[PHONE]"), ("callerId", "8124567890", "[PHONE]"),
+    ("client", "9123456789", "[PHONE]"), ("birthDate", "1985-03-12", "[DATE]"),
+    ("Дата рождения", "12.03.85", "[DATE]"), ("car_number", "к 456 мо 77", "[LICENSE_PLATE]"),
+])
+def test_a_field_name_is_context(product, key, value, placeholder):
+    findings = detect_pii(value, detectors=product, context=key)
+    assert [(f.start, f.end, f.placeholder) for f in findings] == [(0, len(value), placeholder)]
+
+
+@pytest.mark.parametrize("key,value", [
+    ("article", "9123405678"), ("oldPrice", "812 345 6789"), ("order_id", "9123405678"),
+    ("orderDate", "12.03.25"), ("width", "с 100 на 200"), ("sku", "9134500012"),
+])
+def test_a_field_name_keeps_a_look_alike_text(product, key, value):
+    assert detect_pii(value, detectors=product, context=key) == []
+
+
+@pytest.mark.parametrize("value", ["12.03.25", "с 100 на 200", "1985-03-12"])
+def test_a_lone_value_without_a_field_name_is_text(product, value):
+    assert detect_pii(value, detectors=product) == []
+
+
+def test_the_field_name_itself_is_never_a_finding(product):
+    assert detect_pii("x", detectors=product, context="9123456789") == []
