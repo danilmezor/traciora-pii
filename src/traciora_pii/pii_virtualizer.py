@@ -90,7 +90,7 @@ _HEX8_END = re.compile(r"[a-f0-9]{8}\Z")
 _GAP_SHAPE = re.compile(
     rf"(?P<head>(?i:[a-z_]{{0,{_HEAD_LETTERS}}}_ref:))(?i:[a-z0-9_]{{0,11}})"
     rf"|(?<![A-Za-z_])ref:(?P<ref_letters>[a-z]{{2}})_[a-f0-9]{{1,8}}"
-    rf"|(?:(?<![A-Za-z])|(?<=[a-f0-9]{{8}}))(?P<letters>[a-z]{{2}})_(?P<digits>{_ID_DIGITS})"
+    rf"|(?:(?<![A-Za-z])|(?<=[a-f0-9]{{8}}))(?P<letters>(?i:[a-z]{{2}}))_(?P<digits>(?i:{_ID_DIGITS}))"
 )
 # Text that is an address or a file name around an id: an email, a URL, a path.
 _ADDRESS_RUN = re.compile(r"(?:://|@)")
@@ -116,9 +116,11 @@ class _ShapeRule:
         return any(known.endswith(head) for known in REF_HEADS)
 
     def an_id(self, text: str, left: int, right: int, letters: str, digits: str) -> bool:
-        if self.issued(digits):
+        # An issued id in any letter case is this session's (a model capitalises at a sentence
+        # start); an id no session issued is a shape only as the vault writes it, lowercase.
+        if self.issued(digits.lower()):
             return True
-        return letters in ID_LETTERS and not _in_address(text, left, right)
+        return letters in ID_LETTERS and digits == digits.lower() and not _in_address(text, left, right)
 
     def a_ref(self, head: str, letters: str | None, digits: str, fits: int) -> bool:
         if fits > 0 or self.issued(digits) or (letters is not None and letters in ID_LETTERS):
@@ -131,7 +133,9 @@ def _in_address(text: str, left: int, right: int) -> bool:
     before, after = text[left - 1:left], text[right:right + 2]
     if before in ("/", "@", ".") or after[:1] == "@" or (after[:1] == "." and after[1:2].isalnum()):
         return True
-    run = re.search(r"\S*\Z", text[max(0, left - 200):left]).group()
+    # The run of characters the id sits in, cut at spaces and at the punctuation that separates
+    # values (a JSON field, a list, a quote), so an address earlier in a run hides nothing.
+    run = re.search(r"[^\s\"'<>(){}\[\],;]*\Z", text[max(0, left - 200):left]).group()
     return bool(_ADDRESS_RUN.search(run))
 
 

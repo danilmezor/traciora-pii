@@ -312,7 +312,9 @@ own (`REF_HEADS`: `ress_ref:` is a cut `street_address_ref:`). An id inside an
 email, a URL or a file name is text. So an order code `po_12345678`, a SKU
 `AB_12345678`, a file `db_20261209.sql`, `https://shop.example/p/ab_1a2b3c4d`,
 `pe_1a2b3c4d@example.com` and a field `booking_ref: 4512` are never reported.
-Eight digits this session issued are a shape whatever is written around them.
+Eight digits this session issued are a shape whatever is written around them,
+in any letter case (`Pe_…` at a sentence start); the restore reads such an id
+only as written, lowercase, so a changed case is reported, not restored.
 A real value the restore puts in is never read either. Called on text already
 restored, it cannot tell a real value from a token: a restored `pe_1a2b3c4d`
 standing alone is reported as an `id`. The restore keeps its wider reading: it

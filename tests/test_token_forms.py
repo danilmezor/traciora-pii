@@ -372,6 +372,7 @@ ORDINARY = [
     "cross_ref: see page 2", "write to pe_1a2b3c4d@example.com", "commit_ref:deadbeef", "git ref:1a2b3c4d",
     "order ORDER_REF: 12345", "set external_ref:abc", "№ ab_12345678", "x_12345678", "ab_cdef0123",
     "https://shop.example/p/st_1a2b3c4d", "scan in_20261209.pdf", "mailto:pe_1a2b3c4d@example.com",
+    "PE_0E0E0E0E", "pe_0E0E0E0E", '{"site":"https://a.example/p/pe_0e0e0e0e"}',
 ]
 
 
@@ -393,6 +394,8 @@ def test_an_ordinary_code_that_looks_like_a_token_is_not_a_shape(vault, scope, p
     ("ключ ref:pe_0e0e", ["ref:pe_0e0e"]),
     ("номер pe_0e0e0e0e.", ["pe_0e0e0e0e"]),
     ("см. https://x.example/a person_name_ref:pe_0e0e0e0e", ["person_name_ref:pe_0e0e0e0e"]),
+    ('{"email":"a@b.example","client":"pe_0e0e0e0e"}', ["pe_0e0e0e0e"]),
+    ("https://a.example,pe_0e0e0e0e", ["pe_0e0e0e0e"]),
 ])
 def test_twin_a_tokens_broken_form_is_still_a_shape(vault, scope, pii, text, left):
     vault.get_or_create_token(scope, "[PERSON_NAME]", "Анна Котова")
@@ -400,18 +403,24 @@ def test_twin_a_tokens_broken_form_is_still_a_shape(vault, scope, pii, text, lef
 
 
 @pytest.mark.parametrize("written", ["zz_{d}", "ZZ: zz_{d}@example.com", "https://x.example/p/ab_{d}",
-                                     "commit_ref:{d}"])
+                                     "commit_ref:{d}", "AB_{d}", "Pe_{d}", "pe_{D}", "PE_{D}",
+                                     "Клиент Pe_{d} записан.", '{{"email":"a@b.example","client":"Pe_{d}"}}'])
 def test_eight_digits_this_session_issued_are_a_shape_whatever_is_written_around_them(
         vault, scope, pii, written):
+    """In any letter case too: a model capitalises an id at a sentence start. Restored or reported,
+    never stored as written."""
     digits = vault.get_or_create_token(scope, "[PERSON_NAME]", "Анна Котова")[-8:]
-    text = written.format(d=digits)
+    text = written.format(d=digits, D=digits.upper())
     restored = pii.rehydrate_text(scope, text)
     assert pii.token_shapes(scope, text) or "Анна Котова" in restored, (text, restored)
 
 
 def test_the_id_letters_are_the_vaults_own(vault, scope):
-    from traciora_pii.pii_vault import ID_LETTERS, REF_HEADS
+    from traciora_pii.pii_vault import ID_LETTERS, REF_HEADS, id_letters
+    from traciora_pii.policies.schemas import VaultCategory
 
+    assert {f"{c.value}_ref:" for c in VaultCategory} == REF_HEADS
+    assert {id_letters(c.value) for c in VaultCategory} == ID_LETTERS
     for placeholder in ("[PERSON_NAME]", "[STREET_ADDRESS]", "[PHONE]", "[EMAIL]", "[LICENSE_PLATE]"):
         token = vault.get_or_create_token(scope, placeholder, f"value {placeholder}")
         category, ident = token.split("_ref:")
