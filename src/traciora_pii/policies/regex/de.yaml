@@ -172,7 +172,7 @@ patterns:
     keyword_anchors: [карт, card, visa, mastercard, maestro, amex, оплат, karte, kreditkarte, zahlung, payment, pan$]
     keyword_required: false
     keyword_match: word
-    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking]
+    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, identifier, идентификатор]
 
   - name: ip
     placeholder: '[IP]'
@@ -208,7 +208,7 @@ patterns:
     keyword_anchors: [тел, tel, моб, сотов, звони, звонок, звонк, позвони, перезвони, дозвони, созвони, связи$, свяж, контакт, факс, абонент, whatsapp, ватсап, вотсап, viber, вайбер, 'мой номер', 'с номера', 'на номер', phone, call, mobile, cell, fax, contact, reach, sms, msisdn, hotline, helpline, kontakt, kontaktier, ruf, anruf, rückruf, rückfrage, erreich, melde, unter$, notruf, handy, mobil, festnetz]
     keyword_required: false
     keyword_match: word
-    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking]
+    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, identifier, идентификатор]
 
   - name: de_landline
     placeholder: '[PHONE]'
@@ -221,7 +221,7 @@ patterns:
     keyword_anchors: [тел, tel, моб, сотов, звони, звонок, звонк, позвони, перезвони, дозвони, созвони, связи$, свяж, контакт, факс, абонент, whatsapp, ватсап, вотсап, viber, вайбер, 'мой номер', 'с номера', 'на номер', phone, call, mobile, cell, fax, contact, reach, sms, msisdn, hotline, helpline, kontakt, kontaktier, ruf, anruf, rückruf, rückfrage, erreich, melde, unter$, notruf, handy, mobil, festnetz]
     keyword_required: false
     keyword_match: word
-    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking]
+    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, identifier, идентификатор]
 
   - name: de_phone_local
     placeholder: '[PHONE]'
@@ -234,7 +234,7 @@ patterns:
     validator: phone
     keyword_anchors: [тел, tel, моб, сотов, звони, звонок, звонк, позвони, перезвони, дозвони, созвони, связи$, свяж, контакт, факс, абонент, whatsapp, ватсап, вотсап, viber, вайбер, 'мой номер', 'с номера', 'на номер', phone, call, mobile, cell, fax, contact, reach, sms, msisdn, hotline, helpline, kontakt, kontaktier, ruf, anruf, rückruf, rückfrage, erreich, melde, unter$, notruf, handy, mobil, festnetz]
     keyword_match: word
-    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking]
+    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, identifier, идентификатор]
 
   - name: parenthesized_local_phone
     placeholder: '[PHONE]'

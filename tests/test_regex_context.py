@@ -168,7 +168,8 @@ def test_a_negative_word_reaches_past_punctuation_and_a_label(product, text):
     ("Петров 495 123 4567", "495 123 4567", "[PHONE]"),
     ("495 123-4567", "495 123-4567", "[PHONE]"),
     ("495-1234567", "495-1234567", "[PHONE]"),
-    ("+90 532 123 4567", "532 123 4567", "[PHONE]"),
+    ("+90 532 123 4567", "+90 532 123 4567", "[PHONE]"),
+    ("Telefon 0045 790 247.2552", "0045 790 247.2552", "[PHONE]"),
     ('{"from": "79123456789"}', "79123456789", "[PHONE]"),
     ("030 1234 5678", "030 1234 5678", "[PHONE]"),
     ("А 123 ВС 77", "А 123 ВС 77", "[LICENSE_PLATE]"),
@@ -186,7 +187,7 @@ def test_the_review_values_are_found(product, text, value, placeholder):
 
 
 @pytest.mark.parametrize("text", [
-    '{"account_id": "71234567890"}', "Ширина с 100 на 200 мм", "в 155 Нм", "MEYLE 029 650 0026",
+    '{"account_id": "71234567890"}', "customer id 9374285160", "BIO-5937246188", "Ширина с 100 на 200 мм", "в 155 Нм", "MEYLE 029 650 0026",
     '{"etag": "5d41402abc4b2a76b"}', "Подрядчик приедет 12.03.2014", "приеду 12.03.2014",
 ])
 def test_the_review_look_alikes_stay_text(product, text):

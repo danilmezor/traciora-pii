@@ -183,7 +183,7 @@ patterns:
     keyword_anchors: *card_words
     keyword_required: false
     keyword_match: word
-    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking]
+    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, identifier, идентификатор]
 
   - name: ip
     placeholder: '[IP]'
@@ -221,18 +221,18 @@ patterns:
     # people write (912 345 67 89, 912 345-67-89, (912) 345-67-89). The shape
     # is enough, unless the word just before it names a part number, an order,
     # a price or a tax id («артикул 9123405678»).
-    pattern: '(?<![\w+.,])(?<!\d[\s.\-])(?:\(9\d{2}\)|9\d{2})[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}(?!\w|[.,]\d|[\s\-]\d)(?!\s?(?:₽|руб|р\.|rub|eur|€|\$|usd))'
+    pattern: '(?<![\w+.,])(?<![^\W\d_]-)(?<!\d[\s.\-])(?:\(9\d{2}\)|9\d{2})[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}(?!\w|[.,]\d|[\s\-]\d)(?!\s?(?:₽|руб|р\.|rub|eur|€|\$|usd))'
     validator: phone
     keyword_anchors: &phone_words [тел, tel, моб, сотов, звони, звонок, звонк, позвони, перезвони, дозвони, созвони, связи$, свяж, контакт, факс, абонент, whatsapp, ватсап, вотсап, viber, вайбер, 'мой номер', 'с номера', 'на номер', phone, call, mobile, cell, fax, contact, reach, sms, msisdn, hotline, helpline, kontakt, kontaktier, ruf, anruf, rückruf, rückfrage, erreich, melde, unter$, notruf, handy, mobil, festnetz]
     keyword_required: false
     keyword_match: word
-    negative_anchors: &not_phone_words [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking]
+    negative_anchors: &not_phone_words [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, identifier, идентификатор]
 
   - name: ru_mobile_seven
     placeholder: '[PHONE]'
     # Eleven digits from 79, with no plus, as a phone system writes a caller
     # ("from": "79123456789"): a mobile on its shape, as ru_mobile.
-    pattern: '(?<![\w+.,])79\d{9}(?!\w|[.,]\d)'
+    pattern: '(?<![\w+.,])(?<![^\W\d_]-)79\d{9}(?!\w|[.,]\d)'
     validator: phone
     keyword_anchors: *phone_words
     keyword_required: false
@@ -243,7 +243,7 @@ patterns:
     placeholder: '[PHONE]'
     # A city number without +7 or 8 has the shape of many other numbers, so
     # it needs a phone word: «тел. 4951234567», never «| order_id | 4012345678 |».
-    pattern: '(?<![\w+.,])(?<!\d[\s.\-])(?:\([3-8]\d{2}\)|[3-8]\d{2})[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}(?!\w|[.,]\d|[\s\-]\d)(?!\s?(?:₽|руб|р\.|rub|eur|€|\$|usd))'
+    pattern: '(?<![\w+.,])(?<![^\W\d_]-)(?<!\d[\s.\-])(?:\([3-8]\d{2}\)|[3-8]\d{2})[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}(?!\w|[.,]\d|[\s\-]\d)(?!\s?(?:₽|руб|р\.|rub|eur|€|\$|usd))'
     validator: phone
     keyword_anchors: *phone_words
     keyword_match: word
@@ -276,13 +276,14 @@ patterns:
 
   - name: us_phone_spaced
     placeholder: '[PHONE]'
-    # Three, three and four digits with a space after the first group and any
-    # separator after the second (495 123 4567, 495 123-4567), or three and
-    # seven (495-1234567): a phone, unless the word just before it names a part
-    # number or a price ("oldPrice":"812 345 6789", OEM). Never after another
-    # digit group, except a country code (+90 532 123 4567). A leading 0 is a
-    # part number's (MEYLE 029 650 0026) or a domestic landline's, read elsewhere.
-    pattern: '(?<![\w+.,])(?:(?<=\+\d\s)|(?<=\+\d\d\s)|(?<=\+\d\d\d\s)|(?<!\d\s))(?:1\s)?(?:[1-9]\d{2}\s\d{3}[\s.\-]?\d{4}|[2-9]\d{2}[\s\-]\d{7})(?!\w|[.,]\d|[\s\-]\d)'
+    # Three, three and four digits in any separators (495 123 4567,
+    # 495 123-4567, 101.792 4262), or three and seven (495-1234567), after a
+    # country code or a trunk prefix if there is one (+90 532 123 4567,
+    # 0045 790 247.2552): a phone, unless the word just before it names a part
+    # number or a price ("oldPrice":"812 345 6789", OEM). Never inside a
+    # longer grouped number or glued to an id by a dash (BIO-5937246188). With
+    # no prefix, a leading 0 is a part number's (MEYLE 029 650 0026).
+    pattern: '(?<![\w+.,])(?<![^\W\d_]-)(?<!\d[\s.\-])(?:(?:(?:\+|00?)\d{1,4}[\s.\-]?|1[\s.\-]?)\(?\d{3}\)?|\(?[1-9]\d{2}\)?)(?:[\s.\-]\d{3}[\s.\-]?\d{4}|[\s\-]\d{7})(?!\w|[.,]\d|[\s\-]\d)'
     validator: phone
     keyword_anchors: *phone_words
     keyword_required: false

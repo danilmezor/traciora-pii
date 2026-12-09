@@ -47,8 +47,10 @@ values they resemble are still masked:
   word stands just before it. So is eleven digits from 79 with no plus. Any
   other ten digits need a phone word. A ten-digit run alone in a table cell is
   masked when it has a mobile's shape and left otherwise.
-- A decimal is never a phone. Three, three and four digits (495 123 4567,
-  495 123-4567) and three and seven (495-1234567) are a phone. A German
+- A decimal is never a phone. Three, three and four digits in any
+  separators (495 123 4567, 495 123-4567) and three and seven (495-1234567)
+  are a phone, after a country code or a trunk prefix too; never glued to an
+  id by a dash (BIO-5937246188) or after «id». A German
   landline is a phone on its own when grouped as one (030 12345678,
   030 1234 5678); in a grouping a part number shares (029 650 0026) it needs a
   phone word. A German mobile needs none.
