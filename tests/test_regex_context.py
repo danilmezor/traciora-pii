@@ -233,3 +233,62 @@ def test_a_lone_value_without_a_field_name_is_text(product, value):
 
 def test_the_field_name_itself_is_never_a_finding(product):
     assert detect_pii("x", detectors=product, context="9123456789") == []
+
+
+# ---- a markdown table: each cell read with its header ----------------------------
+
+def _table(headers, *rows):
+    lines = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
+    return "\n".join(lines + ["| " + " | ".join(row) + " |" for row in rows])
+
+
+def _placeholders(text, product):
+    return {text[f.start:f.end]: f.placeholder for f in detect_pii(text, detectors=product)}
+
+
+def test_a_cell_is_read_with_its_header(product):
+    text = _table(["order_id", "phone", "birth_date", "note"],
+                  ["9123405678", "4951234567", "1985-03-12", "с 100 на 200"])
+    assert _placeholders(text, product) == {"4951234567": "[PHONE]", "1985-03-12": "[DATE]"}
+
+
+def test_a_cell_phone_word_wins_over_a_negative_header(product):
+    text = _table(["article"], ["тел. 4951234567"], ["9123405678"])
+    assert _placeholders(text, product) == {"4951234567": "[PHONE]"}
+
+
+@pytest.mark.parametrize("text", [
+    "Итого | 4951234567 | шт",                               # pipes, no separator row
+    "phone | note\nsee 4951234567 | here",                   # no separator row
+    "Цена | 100 руб., а номер не скажу",                     # a pipe in prose
+])
+def test_text_that_only_looks_like_a_table_reads_as_prose(product, text):
+    assert detect_pii(text, detectors=product) == detect_pii(text.replace("|", "/"), detectors=product)
+
+
+@pytest.mark.parametrize("row", ["| 1 | 2 | 4951234567 |", "| 4951234567 |"])
+def test_a_ragged_row_takes_no_column_and_reads_as_prose(product, row):
+    text = "| order_id | note |\n|---|---|\n" + row
+    prose = text.replace("|---|---|", "         ")
+    assert detect_pii(text, detectors=product) == detect_pii(prose, detectors=product)
+
+
+def test_an_escaped_pipe_stays_inside_its_cell(product):
+    text = "| note | phone |\n|---|---|\n| a \\| b | 4951234567 |"
+    assert _placeholders(text, product) == {"4951234567": "[PHONE]"}
+
+
+def test_two_tables_keep_their_own_headers(product):
+    text = _table(["phone"], ["4951234567"]) + "\n\n" + _table(["order_id"], ["9134500012"])
+    assert _placeholders(text, product) == {"4951234567": "[PHONE]"}
+
+
+def test_a_table_reads_in_linear_time(product):
+    import time
+    def timed(rows):
+        text = _table(["id", "phone", "note"], *[[str(i), "4951234567", "x"] for i in range(rows)])
+        start = time.perf_counter()
+        detect_pii(text, detectors=product)
+        return time.perf_counter() - start
+    small, large = timed(500), timed(4000)
+    assert large < small * 8 * 3

@@ -81,6 +81,16 @@ Id"), so `{"phone": "4951234567"}` is a phone, `{"article": "9123405678"}` and
 date of birth and `{"orderDate": "12.03.25"}` is not. Only the value is
 replaced; the name never is.
 
+A markdown pipe table in text (a query result rendered as a table) is read the
+same way: each body cell alone, with its header cell as the name. A table is a
+header row, a separator row of as many cells (`|---|:--:|`) and the rows below
+it up to a line with no pipe; a row with more or fewer cells than the header,
+and any line outside a table, is read as prose. Findings of the whole text that
+touch a cell give way to the cell's own, so prose above the table or another
+column never decides a cell. A cell's own words still count: under `article`,
+«тел. 4951234567» is a phone and a bare `9123405678` is not. The header row is
+read as ordinary text. The second pass sees the text as before.
+
 The regex pass is precise but finds no names or addresses: on the 309-query
 trilingual benchmark it reaches micro precision 1.000 and recall 0.872, and its
 misses are mostly names. Use a second pass when names or addresses matter.

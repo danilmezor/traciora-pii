@@ -6,6 +6,7 @@ The default policy is loaded lazily on first use and cached for the process.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
@@ -220,6 +221,63 @@ def key_words(key: str) -> str:
     return " ".join(_KEY_SEPARATORS.sub(" ", _KEY_CAMEL_STEP.sub(" ", key)).split())
 
 
+_PIPE = re.compile(r"(?<!\\)\|")
+_SEPARATOR_CELL = re.compile(r"\s*:?-+:?\s*")
+
+
+def _row_cells(line: str, offset: int) -> list[tuple[int, int]] | None:
+    """The cells of a markdown table row as (start, end) spans of the text, padding
+    trimmed; None when the line has no unescaped pipe."""
+    pipes = [m.start() for m in _PIPE.finditer(line)]
+    if not pipes:
+        return None
+    bounds = [-1, *pipes, len(line)]
+    segments = [(bounds[i] + 1, bounds[i + 1]) for i in range(len(bounds) - 1)]
+    if not line[:pipes[0]].strip():
+        segments = segments[1:]
+    if segments and not line[pipes[-1] + 1:].strip():
+        segments = segments[:-1]
+    cells = []
+    for left, right in segments:
+        cell = line[left:right]
+        lead = len(cell) - len(cell.lstrip())
+        cells.append((offset + left + lead, offset + left + len(cell.rstrip())))
+    return cells
+
+
+def _table_cells(text: str):
+    """Each body cell of every markdown pipe table in *text*, with its header cell:
+    (cell start, cell end, header). A table is a row of cells, a separator row
+    (|---|:--:|) of as many, and the rows below it up to a line with no pipe. A
+    row with more or fewer cells than the header gives none."""
+    if "|" not in text:
+        return
+    lines, pos = [], 0
+    for line in text.splitlines(keepends=True):
+        lines.append((pos, line.rstrip("\r\n")))
+        pos += len(line)
+    i = 0
+    while i < len(lines) - 1:
+        header = _row_cells(lines[i][1], lines[i][0])
+        separator = _row_cells(lines[i + 1][1], lines[i + 1][0]) if header else None
+        if (not header or not separator or len(separator) != len(header)
+                or not all(_SEPARATOR_CELL.fullmatch(text[s:e] or "-") for s, e in separator)):
+            i += 1
+            continue
+        names = [text[s:e] for s, e in header]
+        j = i + 2
+        while j < len(lines) and lines[j][1].strip():
+            row = _row_cells(lines[j][1], lines[j][0])
+            if row is None:
+                break
+            if len(row) == len(names):
+                for (start, end), name in zip(row, names):
+                    if start < end:
+                        yield start, end, name
+            j += 1
+        i = j
+
+
 def detect_pii(
     text: str, detectors: Iterable[PIIDetector] | None = None, *,
     excluded_categories: Iterable[str] | None = None,
@@ -231,88 +289,116 @@ def detect_pii(
     *context* is a structured value's field name. The patterns read it as if the
     text were written ``<key>: <value>``: its words count as keywords and negative
     words, but nothing in it is ever a finding, and spans stay *text*'s own.
+
+    A markdown table in *text* (a query result) is read the same way: each body
+    cell alone, with its header cell as the key. Findings of the whole text that
+    touch a cell give way to the cell's own, so words outside a cell (another
+    column, prose above the table) never decide it.
     """
     if not text:
         return []
-    words = key_words(context) if context else ""
-    if words:
-        prefix = words + ": "
-        return [PIIFinding(f.detector, f.start - len(prefix), f.end - len(prefix), f.placeholder)
-                for f in detect_pii(prefix + text, detectors, excluded_categories=excluded_categories,
-                                    config=config)
-                if f.start >= len(prefix)]
 
     from ._masking_policy import category_is_excluded, resolve_exclusions
     excluded = resolve_exclusions(
         config.detector.excluded_categories
         if config is not None and excluded_categories is None else excluded_categories
     )
+    active = [detector for detector in
+              (list(detectors) if detectors is not None else
+               configured_detectors(config) if config is not None else _get_default_detectors())
+              if not category_is_excluded(detector.placeholder, excluded)]
 
     with time_detector("regex"):
-        # Match on a copy without zero-width characters; `kept[i]` is the
-        # original index of the copy's i-th character, so spans point into
-        # *text* and cover any zero-width characters inside the value.
-        if _ZERO_WIDTH.isdisjoint(text):
-            scan, kept = text, None
-        else:
-            kept = [i for i, ch in enumerate(text) if ch not in _ZERO_WIDTH]
-            scan = "".join(text[i] for i in kept)
-        # A numeric matcher can consume the end of an ID and a real neighboring
-        # value in one match. Whole emails and URLs may legitimately contain IDs.
-        refs_blanked = _without_refs(scan)
-        identifiers = _uuid_spans(refs_blanked)
-        # Keep word boundaries on both sides without supplying a phone or card separator.
-        uuid_scan = _blank_spans(scan, identifiers)
-        phone_scan = _blank_spans(refs_blanked, identifiers)
-        # A grouped card can start after a one-character join between it and
-        # a UUID. Keep that character literal and validate the card as usual.
-        card_joins = [(end, end + 1) for _, end in identifiers if _GROUPED_CARD_START.match(scan, end)]
-        card_joins.extend((start - 1, start) for start, _ in identifiers
-                          if _GROUPED_CARD_END.fullmatch(scan, max(0, start - 10), start))
-        card_scan = _blank_spans(uuid_scan, card_joins)
-        findings: list[PIIFinding] = []
-        active = (list(detectors) if detectors is not None else
-                  configured_detectors(config) if config is not None else _get_default_detectors())
-        for detector in active:
-            if category_is_excluded(detector.placeholder, excluded):
-                continue
-            embeds_ids = detector.placeholder in ("[EMAIL]", "[URL]")
-            if embeds_ids:
-                source = scan
-            elif detector.placeholder == "[PHONE]":
-                source = phone_scan
-            elif detector.placeholder == "[CARD]":
-                source = card_scan
-            else:
-                source = uuid_scan
-            valued = "value" in detector.pattern.groupindex
-            for match in detector.pattern.finditer(source):
-                # A group named ``value`` is what is masked; the rest is its context.
-                start, end = match.span("value") if valued else match.span()
-                if not embeds_ids and any(start < right and left < end for left, right in identifiers):
-                    continue
-                if not _keyword_ok(scan, *match.span(), detector):
-                    continue
-                if detector.validator is not None and not detector.validator(scan[start:end]):
-                    continue
-                if kept is not None:
-                    start, end = kept[start], kept[end - 1] + 1
-                findings.append(
-                    PIIFinding(
-                        detector=detector.name,
-                        start=start,
-                        end=end,
-                        placeholder=detector.placeholder,
-                    )
-                )
+        if context:
+            return _detect_keyed(text, key_words(context), active)
+        findings = _detect_flat(text, active)
+        cells = list(_table_cells(text))
+        if not cells:
+            return findings
+        starts = [start for start, _, _ in cells]
+        kept = []
+        for finding in findings:
+            i = bisect_right(starts, finding.end - 1) - 1
+            if i < 0 or cells[i][1] <= finding.start:
+                kept.append(finding)
+        for start, end, name in cells:
+            kept.extend(PIIFinding(f.detector, start + f.start, start + f.end, f.placeholder)
+                        for f in _detect_keyed(text[start:end], key_words(name), active))
+        kept.sort(key=lambda item: (item.start, item.end))
+        return kept
 
-        # Two patterns of one type on one span (a grouped card that is also beside
-        # «карта») are one finding: the first-listed pattern's.
-        seen: set[tuple[int, int, str]] = set()
-        findings = [f for f in findings
-                    if (f.start, f.end, f.placeholder) not in seen and not seen.add((f.start, f.end, f.placeholder))]
-        findings.sort(key=lambda item: (item.start, item.end))
-        return findings
+
+def _detect_keyed(text: str, words: str, active: list[PIIDetector]) -> list[PIIFinding]:
+    """*text* read as ``<words>: <text>``; spans are *text*'s own."""
+    if not words:
+        return _detect_flat(text, active)
+    prefix = words + ": "
+    return [PIIFinding(f.detector, f.start - len(prefix), f.end - len(prefix), f.placeholder)
+            for f in _detect_flat(prefix + text, active) if f.start >= len(prefix)]
+
+
+def _detect_flat(text: str, active: list[PIIDetector]) -> list[PIIFinding]:
+    """Regex findings in *text* as one piece of prose."""
+    # Match on a copy without zero-width characters; `kept[i]` is the
+    # original index of the copy's i-th character, so spans point into
+    # *text* and cover any zero-width characters inside the value.
+    if _ZERO_WIDTH.isdisjoint(text):
+        scan, kept = text, None
+    else:
+        kept = [i for i, ch in enumerate(text) if ch not in _ZERO_WIDTH]
+        scan = "".join(text[i] for i in kept)
+    # A numeric matcher can consume the end of an ID and a real neighboring
+    # value in one match. Whole emails and URLs may legitimately contain IDs.
+    refs_blanked = _without_refs(scan)
+    identifiers = _uuid_spans(refs_blanked)
+    # Keep word boundaries on both sides without supplying a phone or card separator.
+    uuid_scan = _blank_spans(scan, identifiers)
+    phone_scan = _blank_spans(refs_blanked, identifiers)
+    # A grouped card can start after a one-character join between it and
+    # a UUID. Keep that character literal and validate the card as usual.
+    card_joins = [(end, end + 1) for _, end in identifiers if _GROUPED_CARD_START.match(scan, end)]
+    card_joins.extend((start - 1, start) for start, _ in identifiers
+                      if _GROUPED_CARD_END.fullmatch(scan, max(0, start - 10), start))
+    card_scan = _blank_spans(uuid_scan, card_joins)
+    findings: list[PIIFinding] = []
+    for detector in active:
+        embeds_ids = detector.placeholder in ("[EMAIL]", "[URL]")
+        if embeds_ids:
+            source = scan
+        elif detector.placeholder == "[PHONE]":
+            source = phone_scan
+        elif detector.placeholder == "[CARD]":
+            source = card_scan
+        else:
+            source = uuid_scan
+        valued = "value" in detector.pattern.groupindex
+        for match in detector.pattern.finditer(source):
+            # A group named ``value`` is what is masked; the rest is its context.
+            start, end = match.span("value") if valued else match.span()
+            if not embeds_ids and any(start < right and left < end for left, right in identifiers):
+                continue
+            if not _keyword_ok(scan, *match.span(), detector):
+                continue
+            if detector.validator is not None and not detector.validator(scan[start:end]):
+                continue
+            if kept is not None:
+                start, end = kept[start], kept[end - 1] + 1
+            findings.append(
+                PIIFinding(
+                    detector=detector.name,
+                    start=start,
+                    end=end,
+                    placeholder=detector.placeholder,
+                )
+            )
+
+    # Two patterns of one type on one span (a grouped card that is also beside
+    # «карта») are one finding: the first-listed pattern's.
+    seen: set[tuple[int, int, str]] = set()
+    findings = [f for f in findings
+                if (f.start, f.end, f.placeholder) not in seen and not seen.add((f.start, f.end, f.placeholder))]
+    findings.sort(key=lambda item: (item.start, item.end))
+    return findings
 
 
 def redact_pii_text(

@@ -587,3 +587,19 @@ def test_structured_values_are_read_with_their_field_names(vault, scope):
     assert REF_TOKEN_PATTERN.fullmatch(row["phone"]) and REF_TOKEN_PATTERN.fullmatch(row["birthDate"])
     assert REF_TOKEN_PATTERN.fullmatch(masked["phones"][0])
     assert pii.rehydrate_structured(scope, masked) == payload
+
+
+def test_a_table_restores_byte_for_byte_and_keeps_its_header(vault, scope):
+    from traciora_pii.config import PIIConfig
+
+    source = ("Columns:\n- order_id\n- phone\n- birth_date\n\nRows (2)\n\n"
+              "| order_id | phone | birth_date |\n|:---|---:|:---:|\n"
+              "| 9123405678 |  4951234567  | 1985-03-12 |\n|  | 8124567890 | 12.03.85 |")
+    config = PIIConfig().with_overrides({"detector": {"regex_policies": ["ru", "en", "de"]}})
+    pii = PIIVirtualizer(vault, config=config)
+    masked = pii.anonymize_text(scope, source)
+    lines = masked.split("\n")
+    assert lines[:8] == source.split("\n")[:8]
+    assert "9123405678" in masked and "4951234567" not in masked and "1985-03-12" not in masked
+    assert [line.count("|") for line in lines] == [line.count("|") for line in source.split("\n")]
+    assert pii.rehydrate_text(scope, masked) == source
