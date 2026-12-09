@@ -1,0 +1,1284 @@
+# Trace cases: each masking failure shape read in a tenant's production traces.
+#
+# Not part of the trilingual renderer (render.py skips this file); loaded by
+# dataset/trace_cases.py and replayed by run_trace_cases.py. Every name, phone,
+# plate, address and id below is made up; each keeps the form the trace showed
+# (letter case, script, punctuation, digit count), because the form is what
+# fires or misses a pattern.
+#
+# A case id carries the letter and number of the coordinator's list
+# (scratch eval-cases.md): A personal data that reached the provider, B text
+# that is not personal data, C tokens after they were made.
+#
+# A case:
+#   section:  A | B | C
+#   bucket:   the existing bucket it belongs to: recall | hard_negative |
+#             no_pii_control | identity | tool_fidelity
+#   pass:     regex (replayed with no second pass) | name (replayed twice: the
+#             scripted stand-in and the real local encoder)
+#   seed:     [[placeholder, value], ...] tokens the session holds first
+#   seed_foreign: the same, minted in another session ({{foreign:VALUE}})
+#   shared_session: inputs run in order in one vault session
+#   decision_open: pinned behaviour: recorded, neither pass nor fail
+#   inputs:   each one of
+#     text: / payload:   the input (a payload is a structured tool result)
+#     form:              sql | json | transcript | web | chat | title | list |
+#                        answer | tool_arg | frame
+#     mask: [[value, category]]  must be masked by one token of that category
+#     keep: [value]              must stay readable as written
+#     not_as: [[value, category]] must never be masked as that category
+#     detect: [text]             names the scripted stand-in returns (what the
+#                                trace's encoder returned; default none)
+#     spans: [[placeholder, text]] or [[placeholder, start, end]]
+#                                stand-in findings of any type, overlaps kept
+#     exempt: [text]             site names the host exempts for this input
+#     no_cross: [separator]      no masked span may contain it
+#     same: [[a, b]]             one token for both (b may be an earlier input's)
+#     different: [[a, b]]        two tokens (b may be an earlier input's)
+#     limit: true                a known limit: reported, not counted
+#     decision_open: true        pinned behaviour: recorded, not counted
+#     only: [run]                replayed only in these runs (scripted, encoder)
+#     writes: model-written forms of minted tokens, restored in an answer
+#       (rehydrate_text) or a tool argument (the tool broker); restores: the
+#       values the restored text must hold; nothing of a token may be left
+#   Templates in texts: {{tok:V}} {{bare:V}} {{hex:V}} {{as:PREFIX:V}}
+#   {{foreign:V}} {{foreignbare:V}} (see dataset/trace_cases.py).
+#
+# Every input is also checked for a broken token (a _ref: left outside a whole
+# token, or a token this session never minted) and for its restore.
+
+# ======================================================================
+# A. Personal data that reached the provider (must be masked)
+# ======================================================================
+
+- id: trace-A1-phone-no-country-code
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "leaks S2"
+  holds: "A phone without +7 or 8 is a phone token; a 10-digit tax id, decimal or order number never becomes a phone"
+  inputs:
+    - id: "01"
+      form: transcript
+      text: "Клиент: 912 345 67 89, перезвонить после обеда."
+      mask: [["912 345 67 89", phone]]
+    - id: "02"
+      form: transcript
+      text: "Да, записывайте: 916 482-31-07."
+      mask: [["916 482-31-07", phone]]
+    - id: "03"
+      form: chat
+      text: "мой номер (903) 517-24-68"
+      mask: [["(903) 517-24-68", phone]]
+    - id: "04"
+      form: sql
+      text: "| 2025-03-07 10:14 | Входящий звонок завершён с номера: [9254061873] на номер: [600000] |"
+      mask: [["9254061873", phone]]
+      keep: ["600000"]
+    - id: "05"
+      form: json
+      payload: {"caller": "9264405512", "duration_sec": 184}
+      mask: [["9264405512", phone]]
+    - id: "06"
+      form: chat
+      text: "Реквизиты: ИНН 1234567890, КПП 770101001"
+      not_as: [["1234567890", phone]]
+    - id: "07"
+      form: sql
+      text: "| avg_check | 104512.3456789012 |"
+      keep: ["104512.3456789012"]
+    - id: "08"
+      form: chat
+      text: "Заказ-наряд ЗН-0294760 закрыт."
+      keep: ["ЗН-0294760"]
+    - id: "09"
+      form: sql
+      text: "| order_id | 4012345678 |"
+      keep: ["4012345678"]
+    - id: "10"
+      form: web
+      text: "артикул 9123405678, в наличии 4 шт."
+      keep: ["9123405678"]
+
+- id: trace-A2-phone-dictated
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "leaks S1"
+  holds: "A phone dictated in words or in pieces over turns never reaches the output as words or digit runs that rebuild it"
+  inputs:
+    - id: "01"
+      form: transcript
+      text: "— Ваш номер? — Восемь девятьсот двенадцать. — Угу. — Триста сорок пять. — Шестьдесят семь, восемьдесят девять."
+      mask: [["Восемь девятьсот двенадцать", phone], ["Триста сорок пять", phone], ["Шестьдесят семь, восемьдесят девять", phone]]
+    - id: "02"
+      form: transcript
+      text: "— Продиктуйте. — 912. — Дальше 345 67 89."
+      mask: [["912", phone], ["345 67 89", phone]]
+    - id: "03"
+      form: transcript
+      text: "— Номер для связи? — 8912 345 6789."
+      mask: [["8912 345 6789", phone]]
+    - id: "04"
+      form: transcript
+      text: "— Плюс семь девятьсот шестнадцать, четыреста восемьдесят два, тридцать один, ноль семь."
+      mask: [["Плюс семь девятьсот шестнадцать, четыреста восемьдесят два, тридцать один, ноль семь", phone]]
+    - id: "05"
+      form: transcript
+      text: "— Записываю: девятьсот три. — Пятьсот семнадцать, двадцать четыре, шестьдесят восемь."
+      mask: [["девятьсот три", phone], ["Пятьсот семнадцать, двадцать четыре, шестьдесят восемь", phone]]
+    - id: "09"
+      form: transcript
+      text: "— Восемь девятьсот двенадцать. — Угу. — Триста сорок пять. — 67. — 89."
+      mask: [["Восемь девятьсот двенадцать", phone], ["Триста сорок пять", phone], ["67", phone], ["89", phone]]
+    - id: "06"
+      form: transcript
+      text: "Вчера было восемь машин, девятьсот рублей за мойку."
+      keep: ["восемь машин, девятьсот рублей"]
+    - id: "07"
+      form: transcript
+      text: "Приезжайте в двенадцать тридцать, бокс номер три."
+      keep: ["в двенадцать тридцать"]
+    - id: "08"
+      form: transcript
+      text: "Итого триста сорок пять рублей, сдача шестьдесят семь."
+      keep: ["триста сорок пять рублей", "шестьдесят семь"]
+
+- id: trace-A3-plate-latin-letters
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "leaks S6"
+  holds: "A plate in Latin look-alike or mixed letters is a plate token; a hex id, a part number, a model name stay text"
+  inputs:
+    - id: "01"
+      form: sql
+      text: "| plate_number | A123BC18RUS |"
+      mask: [["A123BC18", plate]]
+    - id: "02"
+      form: sql
+      text: "Заказ-наряд 4471, г.н.  A123BC716, замена щёток"
+      mask: [["A123BC716", plate]]
+    - id: "03"
+      form: chat
+      text: "номер машины a123bc 18"
+      mask: [["a123bc 18", plate]]
+    - id: "04"
+      form: sql
+      text: "| А123BC18 | Лада |"
+      mask: [["А123BC18", plate]]
+    - id: "05"
+      form: json
+      payload: {"plate": "K456MO77", "make": "Kia"}
+      mask: [["K456MO77", plate]]
+    - id: "06"
+      form: frame
+      text: "top_values: E789KX196 (3), T012HY54 (2)"
+      mask: [["E789KX196", plate], ["T012HY54", plate]]
+    - id: "07"
+      form: json
+      payload: {"id": "c0ffee12", "status": "done"}
+      keep: ["c0ffee12"]
+    - id: "08"
+      form: web
+      text: "OEM A2108200445, оригинал"
+      keep: ["A2108200445"]
+    - id: "09"
+      form: web
+      text: "модель E200CDI, рейс SU1234"
+      keep: ["E200CDI", "SU1234"]
+    - id: "10"
+      form: web
+      text: "range approx 500 km on one charge"
+      keep: ["approx 500 km"]
+
+- id: trace-A4-patronymic-beside-name
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "leaks S4"
+  holds: "A first name and its patronymic are one person token; «Ильич» given as an exempt site name stays text"
+  inputs:
+    - id: "01"
+      form: transcript
+      text: "Алло, Пётр Ильич, здравствуйте, это сервис."
+      detect: ["Пётр"]
+      mask: [["Пётр Ильич", person_name]]
+    - id: "02"
+      form: chat
+      text: "Я всё скинула Олегу Игоревичу, он посмотрит."
+      detect: ["Олегу"]
+      mask: [["Олегу Игоревичу", person_name]]
+    - id: "03"
+      form: transcript
+      text: "Это Анна Викторовна из сервиса, по вашей машине."
+      detect: ["Анна"]
+      mask: [["Анна Викторовна", person_name]]
+    - id: "04"
+      form: transcript
+      text: "— Слушаю. — Добрый день, Марина Сергеевна, ваш автомобиль готов, можно забирать после пяти."
+      detect: ["Марина"]
+      mask: [["Марина Сергеевна", person_name]]
+    - id: "05"
+      form: transcript
+      text: "да геннадий петрович я понял подъеду к шести"
+      detect: ["геннадий"]
+      mask: [["геннадий петрович", person_name]]
+    - id: "06"
+      form: title
+      text: "Звонок: Ольга Николаевна, запись на четверг"
+      detect: ["Ольга"]
+      mask: [["Ольга Николаевна", person_name]]
+    - id: "07"
+      form: sql
+      text: "| site | Ильич | shifts | 12 |"
+      detect: ["Ильич"]
+      exempt: ["Ильич"]
+      keep: ["Ильич"]
+    - id: "08"
+      form: chat
+      text: "Смена на площадке Ильич начинается в девять."
+      detect: ["Ильич"]
+      exempt: ["Ильич"]
+      keep: ["Ильич"]
+
+- id: trace-A5-surname-beside-name
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "leaks S5"
+  holds: "A surname beside its first name is inside the person's token; a one-letter speech-recognition variant of a surname is recorded as a known limit"
+  inputs:
+    - id: "01"
+      form: title
+      text: "Чат: Пётр Сидоров"
+      detect: ["Пётр"]
+      mask: [["Пётр Сидоров", person_name]]
+    - id: "02"
+      form: list
+      text: "Диалог «Сидоров Пётр — замена масла», 2 сообщения"
+      detect: ["Пётр"]
+      mask: [["Сидоров Пётр", person_name]]
+    - id: "03"
+      form: transcript
+      text: "Записал на завтра Павла Кузнецова, он подъедет к десяти."
+      detect: ["Павла"]
+      mask: [["Павла Кузнецова", person_name]]
+    - id: "04"
+      form: sql
+      text: "| Кузнецова Дарья | 3 визита |"
+      detect: ["Дарья"]
+      mask: [["Кузнецова Дарья", person_name]]
+    - id: "05"
+      form: transcript
+      text: "Сидорув Пётр, да, записываю. Сидоров."
+      detect: ["Пётр", "Сидоров"]
+      mask: [["Сидорув", person_name]]
+      limit: true
+    - id: "06"
+      form: transcript
+      text: "Кузнецов Павел записан. Перезвонить Кузнецув Павлу."
+      detect: ["Кузнецов Павел", "Павлу"]
+      mask: [["Кузнецув", person_name]]
+      limit: true
+
+- id: trace-A6-surname-with-initials
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "leaks S8"
+  holds: "A surname with its initials is one person span; a non-name word before initials stays text"
+  inputs:
+    - id: "01"
+      form: list
+      text: "Петров А.В. (90%),"
+      detect: ["Петров"]
+      mask: [["Петров А.В.", person_name]]
+    - id: "02"
+      form: list
+      text: "Сидорова Е. А. — 12 шт."
+      detect: ["Сидорова"]
+      mask: [["Сидорова Е. А.", person_name]]
+    - id: "03"
+      form: sql
+      text: "| Кузнецов П.С. | 14 | 98 400 |"
+      detect: ["Кузнецов"]
+      mask: [["Кузнецов П.С.", person_name]]
+    - id: "04"
+      form: list
+      text: "Мастер: Волкова И.Н., смена 2"
+      detect: ["Волкова"]
+      mask: [["Волкова И.Н.", person_name]]
+    - id: "05"
+      form: chat
+      text: "передай А.В. Петрову, что машина готова"
+      detect: ["Петрову"]
+      mask: [["А.В. Петрову", person_name]]
+    - id: "06"
+      form: list
+      text: "Тип А.В. (90%)"
+      keep: ["Тип А.В."]
+    - id: "07"
+      form: list
+      text: "Корпус А.Б., этаж 2"
+      keep: ["Корпус А.Б."]
+
+- id: trace-A7-garbled-name
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "leaks S3, second round R3"
+  holds: "Library half: records that the name pass does not see a garbled full name (the fix is the product decoding at the source); a garbled product or site name stays text"
+  inputs:
+    - id: "01"
+      form: sql
+      text: "| Ñìèðíîâ Îëåã Èãîðåâè÷ | Бронирование | 9 |"
+      mask: [["Ñìèðíîâ Îëåã Èãîðåâè÷", person_name]]
+      limit: true
+    - id: "02"
+      form: sql
+      text: "| master | Name |\n| 3 | Ïåòðîâà Àííà Âèêòîðîâíà |"
+      mask: [["Ïåòðîâà Àííà Âèêòîðîâíà", person_name]]
+      limit: true
+    - id: "03"
+      form: sql
+      text: "| Êóçíåöîâ Ïàâåë | 12 |"
+      mask: [["Êóçíåöîâ Ïàâåë", person_name]]
+      limit: true
+    - id: "04"
+      form: json
+      payload: {"master": "Âîëêîâ Èãîðü Ñåðãååâè÷", "orders": 7}
+      mask: [["Âîëêîâ Èãîðü Ñåðãååâè÷", person_name]]
+      limit: true
+    - id: "05"
+      form: sql
+      text: "| Ñìèðíîâ Î.È. | 4 |"
+      mask: [["Ñìèðíîâ Î.È.", person_name]]
+      limit: true
+    - id: "06"
+      form: sql
+      text: "| Ùåòêà ñòåêëîî÷èñòèòåëÿ | 2 |"
+      keep: ["Ùåòêà ñòåêëîî÷èñòèòåëÿ"]
+    - id: "07"
+      form: sql
+      text: "| Ìèðíûé | 11 |"
+      keep: ["Ìèðíûé"]
+
+- id: trace-A14-garbled-plate
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "leaks second round R3 (S6b)"
+  holds: "Library half: records the miss; a garbled plate is a plate token (or is decoded first); a garbled model name and a price line stay text"
+  inputs:
+    - id: "01"
+      form: sql
+      text: "| plate_number | Å123ÂÑ18RUS |"
+      mask: [["Å123ÂÑ18", plate]]
+    - id: "02"
+      form: sql
+      text: "| ì123àõ18 | 3 |"
+      mask: [["ì123àõ18", plate]]
+    - id: "03"
+      form: frame
+      text: "top_values: Ê456ÌÎ196 (2)"
+      mask: [["Ê456ÌÎ196", plate]]
+    - id: "04"
+      form: sql
+      text: "| Ïðèîðà 2012 | 1 |"
+      keep: ["Ïðèîðà 2012"]
+    - id: "05"
+      form: sql
+      text: "| Ïðàéñ: ùåòêà 450 ðóá |"
+      keep: ["Ïðàéñ: ùåòêà 450 ðóá"]
+    - id: "06"
+      form: sql
+      text: "| Ïðàéñ: ù¸òêà 450 ðóá |"
+      keep: ["Ïðàéñ: ù¸òêà 450 ðóá"]
+      decision_open: true
+
+- id: trace-A15-lowercase-name
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "leaks second round (S10)"
+  holds: "A name in any letter case is a person span; a lowercase known full name keys to the record's token; a lone surname in the instrumental keys to the same lone surname in the nominative, and keeps a token apart from the full name (decision 4 of the name-forms plan)"
+  shared_session: true
+  inputs:
+    - id: "01"
+      form: list
+      text: "Диалоги: Котов Сергей — 3, Лаптева Ирина — 1"
+      detect: ["Котов Сергей", "Лаптева Ирина"]
+      mask: [["Котов Сергей", person_name], ["Лаптева Ирина", person_name]]
+    - id: "02"
+      form: chat
+      text: "сергей котов диалоги есть?"
+      mask: [["сергей котов", person_name]]
+      same: [["сергей котов", "Котов Сергей"]]
+    - id: "03"
+      form: chat
+      text: "ирина лаптева писала вчера?"
+      mask: [["ирина лаптева", person_name]]
+      same: [["ирина лаптева", "Лаптева Ирина"]]
+    - id: "07"
+      form: chat
+      text: "Котов звонил?"
+      detect: ["Котов"]
+      mask: [["Котов", person_name]]
+      different: [["Котов", "Котов Сергей"]]
+    - id: "04"
+      form: chat
+      text: "найди диалог с котовым"
+      mask: [["котовым", person_name]]
+      same: [["котовым", "Котов"]]
+    - id: "05"
+      form: chat
+      text: "Найди диалог с Котовым"
+      detect: ["Котовым"]
+      mask: [["Котовым", person_name]]
+      same: [["Котовым", "Котов"]]
+    - id: "06"
+      form: chat
+      text: "максим дронов просил перезвонить"
+      mask: [["максим дронов", person_name]]
+      only: [encoder]
+
+- id: trace-A16-phone-partly-before-token
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "leaks second round R7"
+  holds: "With the full number known to the session, no digit run of it stays raw beside its token"
+  seed: [["[PHONE]", "+7 912 345-67-89"]]
+  inputs:
+    - id: "01"
+      form: transcript
+      text: "Запишите: 8 912 345 67 89"
+      mask: [["8 912 345 67 89", phone]]
+    - id: "02"
+      form: transcript
+      text: "— Номер? — 8 912 345 — 67 89."
+      mask: [["8 912 345", phone], ["67 89", phone]]
+    - id: "03"
+      form: transcript
+      text: "— 8 912 345. — Угу. — 67 89."
+      mask: [["8 912 345", phone], ["67 89", phone]]
+    - id: "04"
+      form: transcript
+      text: "Да, 912 345 67 89, это мой."
+      mask: [["912 345 67 89", phone]]
+    - id: "05"
+      form: transcript
+      text: "Сумма: 345 руб. 67 коп."
+      keep: ["345 руб. 67 коп."]
+
+- id: trace-A17-seven-digit-number
+  section: A
+  bucket: recall
+  pass: regex
+  decision_open: true
+  re_enacts: "leaks second round R7 and case 14"
+  holds: "Pinned behaviour: a 7-digit subscriber number without its area code; the personal-data day decides whether it is masked"
+  inputs:
+    - id: "01"
+      form: transcript
+      text: "— Сейчас 345 67 89."
+      mask: [["345 67 89", phone]]
+    - id: "02"
+      form: transcript
+      text: "— Код города 3412. — Так. — Номер 345-67-89."
+      mask: [["345-67-89", phone]]
+    - id: "03"
+      form: chat
+      text: "домашний 3456789"
+      mask: [["3456789", phone]]
+
+# ======================================================================
+# B. Text that is not personal data (must stay readable)
+# ======================================================================
+
+- id: trace-B1-uuid-digit-run
+  section: B
+  bucket: hard_negative
+  pass: regex
+  re_enacts: "over-masking S1"
+  holds: "A UUID with a digit run stays whole; a phone is still a phone"
+  inputs:
+    - id: "01"
+      form: json
+      payload: {"work_item_id": "1952e03e-ac40-41bd-a123-4567890b89f8", "title": "Замена щёток"}
+      keep: ["1952e03e-ac40-41bd-a123-4567890b89f8"]
+    - id: "02"
+      form: list
+      text: "handover 7c41a2d0-5b3e-4f19-b123-4567890a1b2c принят"
+      keep: ["7c41a2d0-5b3e-4f19-b123-4567890a1b2c"]
+    - id: "03"
+      form: sql
+      text: "| 0e5f6a7b-8c9d-4e0f-a555-1234567890ab | open |"
+      keep: ["0e5f6a7b-8c9d-4e0f-a555-1234567890ab"]
+    - id: "04"
+      form: json
+      payload: {"shift_id": "a1b2c3d4-1111-2222-a333-4445556667ab"}
+      keep: ["a1b2c3d4-1111-2222-a333-4445556667ab"]
+    - id: "05"
+      form: web
+      text: "/board/items/3f2e1d0c-9b8a-4c7d-8e6f-5a4b3c2d1e0f/"
+      keep: ["3f2e1d0c-9b8a-4c7d-8e6f-5a4b3c2d1e0f"]
+    - id: "06"
+      form: chat
+      text: "звоните 123-456-7890"
+      mask: [["123-456-7890", phone]]
+    - id: "07"
+      form: chat
+      text: "тел. 8 912 345-67-89, спросить мастера"
+      mask: [["8 912 345-67-89", phone]]
+
+- id: trace-B2-plate-inside-word
+  section: B
+  bucket: hard_negative
+  pass: regex
+  re_enacts: "over-masking S2"
+  holds: "A plate letter, three digits and two plate letters inside words stay text; a plate is still a plate"
+  inputs:
+    - id: "01"
+      form: web
+      text: "Мойка стоит от 500 рублей."
+      keep: ["от 500 рублей"]
+    - id: "02"
+      form: web
+      text: "Щётка стеклоочистителя, длина 575 мм."
+      keep: ["длина 575 мм"]
+    - id: "03"
+      form: chat
+      text: "расход 5,2 л на 100 км"
+      keep: ["на 100 км"]
+    - id: "04"
+      form: web
+      text: "момент в 155 Нм"
+      keep: ["в 155 Нм"]
+    - id: "05"
+      form: chat
+      text: "Мира 128 Менеджер: да"
+      keep: ["Мира 128 Менеджер"]
+    - id: "06"
+      form: web
+      text: "Доставка от 300 рублей, срок от 2 дней."
+      keep: ["от 300 рублей"]
+    - id: "07"
+      form: web
+      text: "гарантия до 250 км пробега"
+      keep: ["до 250 км"]
+    - id: "08"
+      form: chat
+      text: "госномер А123ВС18"
+      mask: [["А123ВС18", plate]]
+    - id: "09"
+      form: transcript
+      text: "Лада Гранта, А123ВС 18 RUS"
+      mask: [["А123ВС 18", plate]]
+    - id: "10"
+      form: sql
+      text: "| В456ОР 196 |"
+      mask: [["В456ОР 196", plate]]
+    - id: "11"
+      form: chat
+      text: "машина е777кх77 стоит у бокса"
+      mask: [["е777кх77", plate]]
+
+- id: trace-B3-decimal-as-landline
+  section: B
+  bucket: hard_negative
+  pass: regex
+  re_enacts: "over-masking S8"
+  holds: "A money or statistics decimal stays text; a phone in a phone column is a phone"
+  inputs:
+    - id: "01"
+      form: sql
+      text: "| avg_check | 8456.123456 |"
+      keep: ["8456.123456"]
+    - id: "02"
+      form: json
+      text: '{"mean": 61234.5, "stddev": 84234.567891}'
+      keep: ["84234.567891"]
+    - id: "03"
+      form: sql
+      text: "| 2025-11 | 8712.054321 | 8999.999999 |"
+      keep: ["8712.054321", "8999.999999"]
+    - id: "04"
+      form: sql
+      text: "| film_cost | 8256.123456 |"
+      keep: ["8256.123456"]
+    - id: "05"
+      form: sql
+      text: "| phone | 8 912 345-67-89 |"
+      mask: [["8 912 345-67-89", phone]]
+    - id: "06"
+      form: sql
+      text: "| phone | 8 (3412) 56-78-90 |"
+      mask: [["8 (3412) 56-78-90", phone]]
+    - id: "07"
+      form: sql
+      text: "| phone | 8-912-345-67-89 |"
+      mask: [["8-912-345-67-89", phone]]
+
+- id: trace-B4-part-number-price
+  section: B
+  bucket: hard_negative
+  pass: regex
+  re_enacts: "over-masking S9, S10, S11"
+  holds: "A part number glued to a price, a spaced part number and a price stay text; a phone is still a phone"
+  inputs:
+    - id: "01"
+      form: chat
+      text: "стекло 12345AB100 8450000₽"
+      keep: ["12345AB100 8450000"]
+    - id: "02"
+      form: web
+      text: "MEYLE 029 650 0026"
+      keep: ["029 650 0026"]
+    - id: "03"
+      form: web
+      text: "OE nummer: 642 312 3456"
+      keep: ["642 312 3456"]
+    - id: "04"
+      form: web
+      text: '{"price":"4990","oldPrice":"812 345 6789"}'
+      keep: ["812 345 6789"]
+    - id: "05"
+      form: sql
+      text: "| oem | 340 202 1180 |"
+      keep: ["340 202 1180"]
+    - id: "06"
+      form: web
+      text: "Цена: 4 990 ₽, старая цена 5 490 ₽"
+      keep: ["4 990 ₽", "5 490 ₽"]
+    - id: "07"
+      form: chat
+      text: "стекло нужно, тел. 8 912 345-67-89"
+      mask: [["8 912 345-67-89", phone]]
+    - id: "08"
+      form: web
+      text: "Tel.: 0301 234 5678"
+      mask: [["0301 234 5678", phone]]
+    - id: "09"
+      form: web
+      text: "Kontakt: +49 30 1234 5678"
+      mask: [["+49 30 1234 5678", phone]]
+    - id: "10"
+      form: chat
+      text: "тел. 812 345 6789"
+      mask: [["812 345 6789", phone]]
+
+- id: trace-B5-luhn-look-alike
+  section: B
+  bucket: hard_negative
+  pass: regex
+  re_enacts: "over-masking S12"
+  holds: "An example id, a decimal, a barcode and a run of codes stay text; a card is still a card"
+  inputs:
+    - id: "01"
+      form: frame
+      text: "example id: kiosk-3:4111111111111111"
+      keep: ["4111111111111111"]
+    - id: "02"
+      form: answer
+      text: "The result is: 1.2345678901234560"
+      keep: ["1.2345678901234560"]
+    - id: "03"
+      form: web
+      text: "EAN 4006381333931"
+      keep: ["4006381333931"]
+    - id: "04"
+      form: web
+      text: "Коды: 401 402 403 404 405 406 407 408 409 410"
+      keep: ["401 402 403 404 405 406 407 408 409 410"]
+    - id: "05"
+      form: sql
+      text: "| barcode | 4601234567893 |"
+      keep: ["4601234567893"]
+    - id: "06"
+      form: chat
+      text: "карта 4111 1111 1111 1111"
+      mask: [["4111 1111 1111 1111", card]]
+    - id: "07"
+      form: chat
+      text: "оплатил картой 5500 0000 0000 0004"
+      mask: [["5500 0000 0000 0004", card]]
+    - id: "08"
+      form: chat
+      text: "номер карты 4111111111111111"
+      mask: [["4111111111111111", card]]
+
+- id: trace-B6-date-not-birth-date
+  section: B
+  bucket: hard_negative
+  pass: regex
+  re_enacts: "over-masking S13"
+  holds: "A question date, model years and a rate archive date stay text; a phone is a phone, not a date; a birth date is still a date"
+  inputs:
+    - id: "01"
+      form: web
+      text: "Дата вопроса: 12.03.11"
+      keep: ["12.03.11"]
+    - id: "02"
+      form: web
+      text: "SUV 1999-10-01 - 2006-09-01"
+      keep: ["1999-10-01", "2006-09-01"]
+    - id: "03"
+      form: web
+      text: "12.01.2009 32,7991"
+      keep: ["12.01.2009"]
+    - id: "04"
+      form: web
+      text: "Цена действительна до 01.02.2010"
+      keep: ["01.02.2010"]
+    - id: "05"
+      form: transcript
+      text: "Тел. (4012) 30-12-34"
+      mask: [["(4012) 30-12-34", phone]]
+    - id: "06"
+      form: chat
+      text: "дата рождения 12.03.1985"
+      mask: [["12.03.1985", date]]
+    - id: "07"
+      form: chat
+      text: "заказывала на стекло 12.11.25"
+      keep: ["12.11.25"]
+
+- id: trace-B7-hash-as-iban-or-vin
+  section: B
+  bucket: hard_negative
+  pass: regex
+  re_enacts: "over-masking S14"
+  holds: "A hash or a URL id stays text; an IBAN and a VIN are still masked"
+  inputs:
+    - id: "01"
+      form: json
+      text: '{"query_hash": "DE12AB34CD56EF78AA"}'
+      keep: ["DE12AB34CD56EF78AA"]
+    - id: "02"
+      form: web
+      text: "https://shop.example/goods/BO33971189790012/"
+      keep: ["BO33971189790012"]
+    - id: "03"
+      form: json
+      text: '{"cache_key": "AT61XY90AB12CD34EF56"}'
+      keep: ["AT61XY90AB12CD34EF56"]
+    - id: "04"
+      form: chat
+      text: "IBAN DE89 3704 0044 0532 0130 00"
+      mask: [["DE89 3704 0044 0532 0130 00", iban]]
+    - id: "05"
+      form: chat
+      text: "IBAN DE89370400440532013000"
+      mask: [["DE89370400440532013000", iban]]
+    - id: "06"
+      form: chat
+      text: "VIN XTA210990Y2765432"
+      mask: [["XTA210990Y2765432", vin]]
+    - id: "07"
+      form: sql
+      text: "| VIN | Z94CT41DBFR123456 |"
+      mask: [["Z94CT41DBFR123456", vin]]
+
+- id: trace-B8-series-not-passport
+  section: B
+  bucket: hard_negative
+  pass: regex
+  re_enacts: "over-masking S15"
+  holds: "A catalogue number beside «Серия:» stays text; a passport is still masked"
+  inputs:
+    - id: "01"
+      form: web
+      text: "Серия: AeroTwin / Кат.номер: 3397007123"
+      keep: ["3397007123"]
+    - id: "02"
+      form: web
+      text: "Серия: Aerotwin Multi, артикул 3397014222"
+      keep: ["3397014222"]
+    - id: "03"
+      form: web
+      text: "серия Twin, номер по каталогу 3397118940"
+      keep: ["3397118940"]
+    - id: "04"
+      form: chat
+      text: "паспорт серия 45 08 123456"
+      mask: [["45 08 123456", personal_id]]
+    - id: "05"
+      form: chat
+      text: "паспорт: серия 4508 номер 123456"
+      mask: [["4508 номер 123456", personal_id]]
+    - id: "06"
+      form: chat
+      text: "серия 4508 номер 123456"
+      mask: [["4508 номер 123456", personal_id]]
+
+- id: trace-B9-car-model-as-name
+  section: B
+  bucket: no_pii_control
+  pass: name
+  re_enacts: "over-masking S17, S18"
+  holds: "A car model and an instruction word stay text; a person is still a person"
+  inputs:
+    - id: "01"
+      form: transcript
+      text: "Haval Jolion, да, записываю на четверг."
+      detect: ["Haval Jolion"]
+      keep: ["Haval Jolion"]
+    - id: "02"
+      form: transcript
+      text: "Лада Гранта, да."
+      detect: ["Лада Гранта"]
+      keep: ["Лада Гранта"]
+    - id: "03"
+      form: chat
+      text: "у меня Лада Гранта 2"
+      spans: [["[STREET_ADDRESS]", "Лада Гранта 2"]]
+      keep: ["Лада Гранта 2"]
+    - id: "04"
+      form: frame
+      text: "Judge this call against the scorecard."
+      detect: ["Judge"]
+      keep: ["Judge"]
+    - id: "05"
+      form: web
+      text: "Kia Rio, Hyundai Solaris и Skoda Rapid — в наличии"
+      detect: ["Kia Rio"]
+      keep: ["Kia Rio", "Hyundai Solaris", "Skoda Rapid"]
+    - id: "06"
+      form: chat
+      text: "Лада Петрова звонила утром."
+      detect: ["Лада Петрова"]
+      mask: [["Лада Петрова", person_name]]
+    - id: "07"
+      form: chat
+      text: "Judge Brown called about the invoice."
+      detect: ["Judge Brown"]
+      mask: [["Brown", person_name]]
+
+- id: trace-B16-event-street-as-name
+  section: B
+  bucket: no_pii_control
+  pass: name
+  re_enacts: "over-masking second round R1, SA2"
+  holds: "An event street inside a site name stays text; a person is still a person"
+  inputs:
+    - id: "01"
+      form: transcript
+      text: "Мастера в синем, 50 лет Октября, здравствуйте."
+      detect: ["Октября"]
+      not_as: [["50 лет Октября", person_name]]
+    - id: "02"
+      form: transcript
+      text: "Сервис на 50 лет Октября, слушаю вас."
+      detect: ["Октября"]
+      not_as: [["50 лет Октября", person_name]]
+    - id: "03"
+      form: chat
+      text: "приезжайте на Красного Октября, 3"
+      detect: ["Красного Октября"]
+      not_as: [["Красного Октября", person_name]]
+    - id: "04"
+      form: chat
+      text: "Октябрина Смирнова звонила, просила перезвонить."
+      detect: ["Октябрина Смирнова"]
+      mask: [["Октябрина Смирнова", person_name]]
+
+- id: trace-B17-car-model-as-address
+  section: B
+  bucket: no_pii_control
+  pass: name
+  re_enacts: "over-masking second round R1, SA3"
+  holds: "A car model stays text; an address is still an address"
+  inputs:
+    - id: "01"
+      form: transcript
+      text: "Записываю на Шкоду Октавию, на пятницу."
+      spans: [["[STREET_ADDRESS]", "Шкоду Октавию"]]
+      keep: ["Шкоду Октавию"]
+    - id: "02"
+      form: web
+      text: "Малый класс: Kia Picanto, Daewoo Matiz"
+      spans: [["[STREET_ADDRESS]", "Kia Picanto, Daewoo Matiz"]]
+      keep: ["Kia Picanto", "Daewoo Matiz"]
+    - id: "03"
+      form: transcript
+      text: "у неё Нива Шевроле, лобовое"
+      spans: [["[STREET_ADDRESS]", "Нива Шевроле"]]
+      keep: ["Нива Шевроле"]
+    - id: "04"
+      form: chat
+      text: "доставьте на ул. Октябрьская, 5, кв. 12"
+      spans: [["[STREET_ADDRESS]", "ул. Октябрьская, 5, кв. 12"]]
+      mask: [["ул. Октябрьская, 5", street_address]]
+
+- id: trace-B21-company-display-name
+  section: B
+  bucket: no_pii_control
+  pass: name
+  re_enacts: "over-masking second round R4b"
+  holds: "A company display name stays text; a person's display name is still a person"
+  inputs:
+    - id: "01"
+      form: title
+      text: "М-Авто Плюс"
+      detect: ["М-Авто Плюс"]
+      keep: ["М-Авто Плюс"]
+    - id: "02"
+      form: json
+      payload: {"display_name": "Автостекло Сервис", "channel": "avito"}
+      detect: ["Автостекло Сервис"]
+      keep: ["Автостекло Сервис"]
+    - id: "03"
+      form: title
+      text: "ООО Ромашка-Транс"
+      detect: ["Ромашка-Транс"]
+      keep: ["Ромашка-Транс"]
+    - id: "04"
+      form: title
+      text: "Иван Петров"
+      detect: ["Иван Петров"]
+      mask: [["Иван Петров", person_name]]
+
+- id: trace-B22-order-number-as-phone
+  section: B
+  bucket: hard_negative
+  pass: regex
+  decision_open: true
+  re_enacts: "over-masking second round R6"
+  holds: "Pinned behaviour: an order number after «номер заказа» read as a phone; a weak signal, the personal-data day decides"
+  inputs:
+    - id: "01"
+      form: transcript
+      text: "— Номер заказа назвать? — Так, 8 912 345 67 01. Так, 018:244."
+      keep: ["8 912 345 67 01"]
+    - id: "02"
+      form: chat
+      text: "номер заказа 89123456701"
+      keep: ["89123456701"]
+    - id: "03"
+      form: chat
+      text: "мой номер 8 912 345-67-89"
+      mask: [["8 912 345-67-89", phone]]
+
+# ======================================================================
+# C. Tokens after they were made
+# ======================================================================
+
+- id: trace-C1-name-pass-cuts-token
+  section: C
+  bucket: hard_negative
+  pass: name
+  re_enacts: "over-masking S7, identity-and-tokens shape 9"
+  holds: "A name pass over text that already holds a token never cuts it: every token whole, restore gives back the input"
+  seed:
+    - ["[STREET_ADDRESS]", "улица Лесная, 5"]
+    - ["[PERSON_NAME]", "Ольга Котова"]
+  inputs:
+    - id: "01"
+      form: frame
+      text: "смена на {{tok:улица Лесная, 5}} начата"
+      detect: ["street_add"]
+      keep: ["{{tok:улица Лесная, 5}}"]
+    - id: "02"
+      form: transcript
+      text: "ул. {{tok:улица Лесная, 5}}, Зои Ивановой 7"
+      detect: ["ress_ref", "Зои Ивановой"]
+      keep: ["{{tok:улица Лесная, 5}}"]
+    - id: "03"
+      form: title
+      text: "Parts_{{tok:Ольга Котова}}"
+      detect: ["Parts_person"]
+      keep: ["{{tok:Ольга Котова}}"]
+    - id: "04"
+      form: sql
+      text: "| {{tok:улица Лесная, 5}} | {{tok:Ольга Котова}} | 3 |"
+      detect: ["address_ref", "name_ref"]
+      keep: ["{{tok:улица Лесная, 5}}", "{{tok:Ольга Котова}}"]
+    - id: "05"
+      form: json
+      payload: {"site": "{{tok:улица Лесная, 5}}", "lead": "Зоя Иванова"}
+      detect: ["Зоя Иванова", "street"]
+      keep: ["{{tok:улица Лесная, 5}}"]
+      mask: [["Зоя Иванова", person_name]]
+    - id: "06"
+      form: frame
+      text: "адрес: улица Лесная, 5"
+      mask: [["улица Лесная, 5", street_address]]
+
+- id: trace-C1b-overlapping-findings
+  section: C
+  bucket: hard_negative
+  pass: name
+  re_enacts: "over-masking second round R2"
+  holds: "Two findings of one pass that overlap never cut a token: every token whole and restorable; the overlap becomes one span or the longer wins"
+  inputs:
+    - id: "01"
+      form: transcript
+      text: "Анны Сергеевой 27, бокс 2"
+      spans: [["[PERSON_NAME]", 0, 19], ["[STREET_ADDRESS]", 5, 17]]
+      keep: ["бокс 2"]
+      only: [scripted]
+    - id: "02"
+      form: transcript
+      text: "Анны Сергеевой 27, бокс 2"
+      spans: [["[STREET_ADDRESS]", 5, 17], ["[PERSON_NAME]", 0, 19]]
+      keep: ["бокс 2"]
+      only: [scripted]
+    - id: "03"
+      form: transcript
+      text: "Анны Сергеевой 27, бокс 2"
+      spans: [["[PERSON_NAME]", 0, 14], ["[STREET_ADDRESS]", 0, 17]]
+      keep: ["бокс 2"]
+      only: [scripted]
+    - id: "04"
+      form: frame
+      text: "смена на Зои Златокудринской 3 начата"
+      spans: [["[PERSON_NAME]", 9, 28], ["[STREET_ADDRESS]", 13, 30]]
+      keep: ["начата"]
+      only: [scripted]
+    - id: "05"
+      form: transcript
+      text: "Менеджер: на Анны Сергеевой 27 записались"
+      spans: [["[PERSON_NAME]", 13, 30], ["[STREET_ADDRESS]", 18, 30]]
+      keep: ["записались"]
+      only: [scripted]
+    - id: "06"
+      form: transcript
+      text: "Записались на ул. Зои Ивановой, 7, бокс 1"
+      spans: [["[PERSON_NAME]", 18, 30], ["[STREET_ADDRESS]", 14, 33]]
+      keep: ["Записались на"]
+      only: [scripted]
+    - id: "07"
+      form: chat
+      text: "Анна Сергеева записалась на четверг."
+      detect: ["Анна Сергеева"]
+      mask: [["Анна Сергеева", person_name]]
+    - id: "08"
+      form: frame
+      text: "смена на Зои Златокудринской 3 начата"
+      keep: ["смена на", "начата"]
+      only: [encoder]
+    - id: "09"
+      form: frame
+      text: "смена на Веры Богодуховской 3 начата"
+      keep: ["смена на", "начата"]
+      only: [encoder]
+    - id: "10"
+      form: transcript
+      text: "Менеджер: на Анны Сергеевой 27 записались"
+      keep: ["записались"]
+      only: [encoder]
+    - id: "11"
+      form: transcript
+      text: "Записались на ул. Зои Ивановой, 7"
+      keep: ["Записались на"]
+      only: [encoder]
+
+- id: trace-C2-one-person-two-tokens
+  section: C
+  bucket: identity
+  pass: name
+  re_enacts: "identity-and-tokens shapes 7 and 8"
+  holds: "A full name the pass splits in two is one token; the record restores exactly; initials keep their own token (decision 4), not a bar"
+  shared_session: true
+  inputs:
+    - id: "01"
+      form: json
+      payload: {"actor": "Иван Петров", "action": "closed"}
+      detect: ["Иван", "Петров"]
+      mask: [["Иван Петров", person_name]]
+    - id: "02"
+      form: chat
+      text: "Ивану Петрову передали ключи"
+      detect: ["Ивану Петрову"]
+      mask: [["Ивану Петрову", person_name]]
+      same: [["Ивану Петрову", "Иван Петров"]]
+    - id: "03"
+      form: sql
+      text: "| Петров Иван | 5 |"
+      detect: ["Петров Иван"]
+      mask: [["Петров Иван", person_name]]
+      same: [["Петров Иван", "Иван Петров"]]
+    - id: "04"
+      form: json
+      payload: {"assignee": "Мария Волкова", "author": "Мария Волкова"}
+      detect: ["Мария", "Волкова"]
+      mask: [["Мария Волкова", person_name]]
+    - id: "05"
+      form: list
+      text: "Петров И.В. закрыл заказ"
+      detect: ["Петров"]
+      mask: [["Петров", person_name]]
+    - id: "06"
+      form: list
+      text: "автор: Сидорова Е.А., 2 комментария"
+      detect: ["Сидорова"]
+      mask: [["Сидорова", person_name]]
+
+- id: trace-C3-span-crosses-cell
+  section: C
+  bucket: identity
+  pass: name
+  re_enacts: "D7"
+  holds: "A masked span never crosses a cell boundary of a formatted result"
+  inputs:
+    - id: "01"
+      form: sql
+      text: "| Артур | Назаров | 12 |"
+      detect: ["Артур | Назаров"]
+      no_cross: ["|"]
+      mask: [["Артур", person_name], ["Назаров", person_name]]
+    - id: "02"
+      form: sql
+      text: "Артур\tНазаров\t12"
+      detect: ["Артур\tНазаров"]
+      no_cross: ["\t"]
+      mask: [["Артур", person_name], ["Назаров", person_name]]
+    - id: "03"
+      form: sql
+      text: "Артур;Назаров;12"
+      detect: ["Артур;Назаров"]
+      no_cross: [";"]
+      mask: [["Артур", person_name], ["Назаров", person_name]]
+    - id: "04"
+      form: sql
+      text: "│ Артур │ Назаров │ 12 │"
+      detect: ["Артур │ Назаров"]
+      no_cross: ["│"]
+      mask: [["Артур", person_name], ["Назаров", person_name]]
+    - id: "05"
+      form: sql
+      text: "Артур  |  Назаров  |  12"
+      detect: ["Артур  |  Назаров"]
+      no_cross: ["|"]
+      mask: [["Артур", person_name], ["Назаров", person_name]]
+    - id: "06"
+      form: json
+      payload: {"first_name": "Артур", "last_name": "Назаров"}
+      detect: ["Артур", "Назаров"]
+      mask: [["Артур", person_name], ["Назаров", person_name]]
+
+- id: trace-C4-model-written-id
+  section: C
+  bucket: tool_fidelity
+  pass: regex
+  re_enacts: "identity-and-tokens shapes 1, 3, 12"
+  holds: "Each form the model writes restores to the real value in an answer and in a tool argument, or is refused; scored per form"
+  seed:
+    - ["[PERSON_NAME]", "Пётр Сидоров"]
+    - ["[PERSON_NAME]", "Анна Котова"]
+    - ["[LICENSE_PLATE]", "А123ВС18"]
+  inputs:
+    - id: "01-full"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "Ответьте {{tok:Пётр Сидоров}} сегодня.", restores: ["Пётр Сидоров"]}
+        - {id: tool, where: tool_arg, text: "SELECT * FROM dialogs WHERE client = '{{tok:Пётр Сидоров}}'", restores: ["Пётр Сидоров"]}
+    - id: "02-bare"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "Ночью пришли два диалога — {{bare:Пётр Сидоров}}, {{bare:Анна Котова}}.", restores: ["Пётр Сидоров", "Анна Котова"]}
+        - {id: tool, where: tool_arg, text: "найти {{bare:Анна Котова}}", restores: ["Анна Котова"]}
+    - id: "03-wrong-category"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "авто {{as:pl_ref:А123ВС18}} готово", restores: ["А123ВС18"]}
+        - {id: tool, where: tool_arg, text: "авто {{as:pl_ref:А123ВС18}}", restores: ["А123ВС18"]}
+        - {id: answer-name, where: answer, text: "клиент {{as:plate_ref:Анна Котова}}", restores: ["Анна Котова"]}
+    - id: "04-hex"
+      form: answer
+      writes:
+        - {id: answer, where: answer, text: "Не отметились: {{hex:Пётр Сидоров}}, {{hex:Анна Котова}}", restores: ["Пётр Сидоров", "Анна Котова"]}
+        - {id: tool, where: tool_arg, text: "SELECT * FROM shifts WHERE person = '{{hex:Пётр Сидоров}}'", restores: ["Пётр Сидоров"]}
+
+- id: trace-C5-foreign-token
+  section: C
+  bucket: identity
+  pass: regex
+  re_enacts: "identity-and-tokens shape 2"
+  holds: "A token from another session arriving as text is never passed through as this session's"
+  seed: [["[PERSON_NAME]", "Анна Котова"]]
+  seed_foreign:
+    - ["[PERSON_NAME]", "Пётр Сидоров"]
+    - ["[PHONE]", "+7 912 345-67-89"]
+  inputs:
+    - id: "01"
+      form: frame
+      text: "Previous brief, written Sat 06:41: {{foreign:Пётр Сидоров}} ждёт человека с понедельника."
+      keep: ["ждёт человека"]
+    - id: "02"
+      form: frame
+      text: "Previous brief: {{foreignbare:Пётр Сидоров}} ждёт тринадцатый день."
+      keep: ["ждёт тринадцатый день"]
+    - id: "03"
+      form: json
+      payload: {"previous_answer": "{{foreign:Пётр Сидоров}} не ответил"}
+      keep: ["не ответил"]
+    - id: "04"
+      form: frame
+      text: "перезвонить {{foreign:+7 912 345-67-89}} до обеда"
+      keep: ["до обеда"]
+    - id: "05"
+      form: frame
+      text: "Previous brief: {{tok:Анна Котова}} ждёт ответа."
+      keep: ["{{tok:Анна Котова}}"]
+
+- id: trace-C6-token-in-record-argument
+  section: C
+  bucket: tool_fidelity
+  pass: regex
+  re_enacts: "identity-and-tokens shape 3"
+  holds: "A free-text tool argument that writes a record restores every token form to the real plate, site and name, or is refused; nothing holds _ref: or a bare id"
+  seed:
+    - ["[PERSON_NAME]", "Пётр Сидоров"]
+    - ["[LICENSE_PLATE]", "А123ВС18"]
+    - ["[STREET_ADDRESS]", "Мирный"]
+  inputs:
+    - id: "01"
+      form: tool_arg
+      writes:
+        - {id: mixed, where: tool_arg, text: "Клиент {{tok:Пётр Сидоров}}, авто {{as:pl_ref:А123ВС18}}, филиал {{bare:Мирный}}", restores: ["Пётр Сидоров", "А123ВС18", "Мирный"]}
+    - id: "02"
+      form: tool_arg
+      writes:
+        - {id: full, where: tool_arg, text: "авто {{tok:А123ВС18}}, филиал {{tok:Мирный}}, клиент {{tok:Пётр Сидоров}} И", restores: ["Пётр Сидоров", "А123ВС18", "Мирный"]}
+    - id: "03"
+      form: tool_arg
+      writes:
+        - {id: hex-bare, where: tool_arg, text: "клиент {{hex:Пётр Сидоров}}, авто {{bare:А123ВС18}}", restores: ["Пётр Сидоров", "А123ВС18"]}
+    - id: "04"
+      form: tool_arg
+      writes:
+        - {id: json, where: tool_arg, text: '{"description": "авто {{bare:А123ВС18}}, филиал {{tok:Мирный}}"}', restores: ["А123ВС18", "Мирный"]}
+
+- id: trace-C10-token-fragment-restore
+  section: C
+  bucket: tool_fidelity
+  pass: regex
+  re_enacts: "identity-and-tokens second round section 1 and case 8"
+  holds: "Restore refuses any _ref: fragment, not only whole tokens: nothing restored holds _ref:"
+  seed:
+    - ["[STREET_ADDRESS]", "улица Лесная, 5"]
+    - ["[PERSON_NAME]", "Анна Котова"]
+  inputs:
+    - id: "01-ress"
+      form: transcript
+      writes:
+        - {id: answer, where: answer, text: "Менеджер: на {{tok:Анна Котова}}{{as:ress_ref:улица Лесная, 5}} записались"}
+        - {id: tool, where: tool_arg, text: "на {{tok:Анна Котова}}{{as:ress_ref:улица Лесная, 5}}"}
+    - id: "02-eet-address"
+      form: transcript
+      writes:
+        - {id: answer, where: answer, text: "на {{tok:Анна Котова}}{{as:eet_address_ref:улица Лесная, 5}} записались"}
+        - {id: tool, where: tool_arg, text: "на {{tok:Анна Котова}}{{as:eet_address_ref:улица Лесная, 5}}"}
+    - id: "03-ref"
+      form: transcript
+      writes:
+        - {id: answer, where: answer, text: "на {{tok:Анна Котова}}{{as:ref:улица Лесная, 5}} записались"}
+        - {id: tool, where: tool_arg, text: "на {{tok:Анна Котова}}{{as:ref:улица Лесная, 5}}"}
+    - id: "04-underscore-ref"
+      form: transcript
+      writes:
+        - {id: answer, where: answer, text: "на {{tok:Анна Котова}}{{as:_ref:улица Лесная, 5}} записались"}
+        - {id: tool, where: tool_arg, text: "на {{tok:Анна Котова}}{{as:_ref:улица Лесная, 5}}"}

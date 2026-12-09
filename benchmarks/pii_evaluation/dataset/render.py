@@ -1039,7 +1039,7 @@ def _render_one(
 
 
 # Hand-written cases outside the trilingual templates, loaded by their own module.
-_OWN_LOADER = {"identity.yaml"}  # dataset/identity.py
+_OWN_LOADER = {"identity.yaml", "trace_cases.yaml"}  # dataset/identity.py, dataset/trace_cases.py
 
 
 def _scenario_files(scenarios_dir: Path) -> List[Path]:

@@ -1,7 +1,7 @@
 """The identity bucket, run 1: every case through a scripted detector, no model.
 
 The scripted detector returns each case's declared name spans, so this measures
-identity alone. It is the free proof that the LVCH complaints stay fixed.
+identity alone. It is the free proof that a tenant's complaints stay fixed.
 """
 from __future__ import annotations
 
