@@ -9,7 +9,7 @@
 # A case id carries the letter and number of the coordinator's list
 # (scratch eval-cases.md): A personal data that reached the provider, B text
 # that is not personal data, C tokens after they were made.
-# A18 to A27, B23 and B24 come from the review of the look-alike fix of the regex policies.
+# A18 to A28 and B23 to B25 come from the review of the look-alike fix of the regex policies.
 #
 # A case:
 #   section:  A | B | C
@@ -963,6 +963,50 @@
       payload: {"телефон для заказа": "4951234567"}
       mask: [["4951234567", phone]]
 
+- id: trace-A28-row-negative-word-guards
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "coordinator's read of the second-review fix, field names in one column"
+  holds: "A word for another kind of number in the cell before a value does not hide a phone whose own cell or header names a phone, or that stands after another word"
+  inputs:
+    - id: "01"
+      form: sql
+      text: "| поле | значение |\n|---|---|\n| артикул | тел. 9123405678 |"
+      mask: [["9123405678", phone]]
+    - id: "02"
+      form: sql
+      text: "| поле | значение |\n|---|---|\n| телефон | 9123405678 |"
+      mask: [["9123405678", phone]]
+    - id: "03"
+      form: sql
+      text: "| client | value |\n|---|---|\n| Петров | 9123405678 |"
+      mask: [["9123405678", phone]]
+    - id: "04"
+      form: sql
+      text: "| note | qty | phone |\n|---|---|---|\n| артикул | 5 | 9123405678 |"
+      mask: [["9123405678", phone]]
+    - id: "05"
+      form: sql
+      text: "| поле | значение |\n|---|---|\n| заказ | тел. 9134500012 |"
+      mask: [["9134500012", phone]]
+    - id: "06"
+      form: sql
+      text: "| поле | phone |\n|---|---|\n| цена | 9145600023 |"
+      mask: [["9145600023", phone]]
+    - id: "07"
+      form: sql
+      text: "| поле | значение |\n|---|---|\n| сумма | Петров 9156700034 |"
+      mask: [["9156700034", phone]]
+    - id: "08"
+      form: sql
+      text: "| field | value |\n|---|---|\n| order | call 9167800045 |"
+      mask: [["9167800045", phone]]
+    - id: "09"
+      form: sql
+      text: "| field | value |\n|---|---|\n| price | phone 9178900056 |"
+      mask: [["9178900056", phone]]
+
 # ======================================================================
 # B. Text that is not personal data (must stay readable)
 # ======================================================================
@@ -1596,6 +1640,38 @@
       # «ид» only as a whole word: inside «идёт» it says nothing.
       text: "идёт 79123456789"
       mask: [["79123456789", phone]]
+
+- id: trace-B25-row-negative-word
+  section: B
+  bucket: hard_negative
+  pass: regex
+  re_enacts: "coordinator's read of the second-review fix, field names in one column"
+  holds: "A word for another kind of number in the cell straight before a value names it, as it would in prose («артикул: 9123405678»)"
+  inputs:
+    - id: "01"
+      form: sql
+      text: "| поле | значение |\n|---|---|\n| артикул | 9123405678 |"
+      keep: ["9123405678"]
+    - id: "02"
+      form: sql
+      text: "| поле | значение |\n|---|---|\n| заказ | 9134500012 |"
+      keep: ["9134500012"]
+    - id: "03"
+      form: sql
+      text: "| поле | значение |\n|---|---|\n| цена | 9145600023 |"
+      keep: ["9145600023"]
+    - id: "04"
+      form: sql
+      text: "| поле | значение |\n|---|---|\n| сумма | 9156700034 |"
+      keep: ["9156700034"]
+    - id: "05"
+      form: sql
+      text: "| field | value |\n|---|---|\n| order | 9167800045 |"
+      keep: ["9167800045"]
+    - id: "06"
+      form: sql
+      text: "| field | value |\n|---|---|\n| price | 9178900056 |"
+      keep: ["9178900056"]
 
 # ======================================================================
 # C. Tokens after they were made

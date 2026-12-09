@@ -282,6 +282,27 @@ def test_a_word_in_another_cell_of_the_row_counts(product):
             if f.placeholder == "[DATE]"] == [text.index("01.02.1980")]
 
 
+@pytest.mark.parametrize("word", ["артикул", "заказ", "цена", "сумма", "order", "price"])
+def test_a_negative_word_in_the_cell_before_names_the_value(product, word):
+    text = _table(["поле", "значение"], [word, "9123405678"])
+    assert _placeholders(text, product) == {}
+
+
+@pytest.mark.parametrize("headers,row", [
+    (["поле", "значение"], ["артикул", "тел. 9123405678"]),   # a phone word in the value's cell
+    (["поле", "phone"], ["артикул", "9123405678"]),          # a phone word in the value's header
+    (["поле", "значение"], ["артикул", "Петров 9123405678"]),  # another word before the value
+    (["note", "qty", "phone"], ["артикул", "5", "9123405678"]),  # not the cell straight before
+])
+def test_a_row_negative_word_gives_way(product, headers, row):
+    assert _placeholders(_table(headers, row), product) == {"9123405678": "[PHONE]"}
+
+
+def test_two_patterns_on_one_span_give_one_finding(product):
+    text = _table(["поле", "значение"], ["VIN", "XTA210990Y2765432"])
+    assert [(f.start, f.end) for f in detect_pii(text, detectors=product)] == [(38, 55)]
+
+
 def test_a_negative_header_rules_over_a_row_word(product):
     phone = _table(["значение", "поле"], ["495 123-45-67", "тел."])
     assert _placeholders(phone, product) == {"495 123-45-67": "[PHONE]"}

@@ -342,15 +342,42 @@ def detect_pii(
                   and finding.end <= cells[i][1]
                   and _row_word(text, finding, needs_word[finding.detector], cells[i][2])):
                 kept.append(finding)
-        for start, end, name in cells:
+        by_name = {d.name: d for d in active}
+        for n, (start, end, name) in enumerate(cells):
             # Every pattern but an email's and a URL's needs a digit.
             if _NO_FINDING_POSSIBLE.fullmatch(text, start, end):
                 continue
+            before = cells[n - 1] if n else None
+            if before is not None and ("\n" in text[before[1]:start]
+                                       or len(_PIPE.findall(text, before[1], start)) != 1):
+                before = None
             kept.extend(PIIFinding(f.detector, start + f.start, start + f.end, f.placeholder)
-                        for f in _detect_keyed(text[start:end], key_words(name), active))
-        kept = list(dict.fromkeys(kept))
+                        for f in _detect_keyed(text[start:end], key_words(name), active)
+                        if before is None or not _named_by_cell_before(
+                            text, before, (start, end), start + f.start, name, by_name[f.detector]))
+        # Two patterns can find one span (vin, vin_checked): keep one finding.
+        kept = list({(f.start, f.end, f.placeholder): f for f in reversed(kept)}.values())
         kept.sort(key=lambda item: (item.start, item.end))
         return kept
+
+
+def _named_by_cell_before(text: str, before: tuple, cell: tuple[int, int], value_start: int,
+                          header: str, detector: PIIDetector) -> bool:
+    """A negative word ending the cell straight before the value's, with nothing but
+    punctuation or a label word after it («| артикул | 9123405678 |»), names the
+    value as it would in prose, unless the value's cell or header holds a keyword
+    or another word stands before the value in its cell."""
+    if detector.negative_re is None:
+        return False
+    last = None
+    for last in detector.negative_re.finditer(text, before[0], before[1]):
+        pass
+    if (last is None or any(c.isalnum() for c in _LABEL_GAP.sub("", text[last.end():before[1]]))
+            or any(c.isalnum() for c in _LABEL_WORD.sub("", text[cell[0]:value_start]))):
+        return False
+    words = key_words(header)
+    return not (_anchor_between(detector, text, cell[0], cell[1])
+                or _anchor_between(detector, words, 0, len(words)))
 
 
 def _row_word(text: str, finding: PIIFinding, detector: PIIDetector, header: str) -> bool:

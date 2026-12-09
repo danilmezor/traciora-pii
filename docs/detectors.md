@@ -99,7 +99,11 @@ column does not decide a cell. A cell's own words still count: under `article`,
 pattern that needs a word (a passport, a birth date, a plate, a VIN, a city
 number) still finds it in another cell of the value's own row, so a table that
 lists fields one per row (`| паспорт | 4508 123456 |`) is masked; a header word
-that rules the pattern out (`артикул`) still wins. A birth word in prose above
+that rules the pattern out (`артикул`) still wins. A word that rules it out
+reaches the same way, as in prose, only from the cell straight before the
+value's: `| артикул | 9123405678 |` stays text, but not when the value's cell or
+header holds a phone word or another word stands before the value
+(`| артикул | тел. 9123405678 |` is a phone). A birth word in prose above
 a table does not reach a column headed only «Дата»: that date stays text, a
 known limit. The header row is read as ordinary text. The second pass sees the
 text as before.
