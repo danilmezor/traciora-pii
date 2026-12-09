@@ -68,7 +68,10 @@ Every call takes a `session_scope_key`, usually one per conversation.
 - A value the session already holds is found without a detector when it is
   written with the same characters, in any case for values with a digit or an
   `@` and for full names of two or more words, and in the stored case for a
-  one-word name, with any whitespace, dashes or parentheses between them. It is
+  one-word name, with any whitespace, dashes or parentheses between them. A
+  one-word name (a first name or a surname learned alone) is replaced this way
+  only beside another word of a name: see
+  [A learned one-word name](#a-learned-one-word-name). It is
   not replaced inside a longer word or number. Values shorter than four
   characters, or than six digits for a bare number, are left to the detectors.
   A known full name in another case form is found too, when written all in
@@ -111,7 +114,7 @@ them for every `[PERSON_NAME]` finding, whatever detector found it.
   capitalised word it waits until the detector has read the text, so
   «Кондратьев Елисей Фомич» gets one token of its own after «Кондратьев» was
   typed alone, and the lone word is still replaced if the detector finds
-  nothing there. The tool the mention is handed to resolves it against the whole list:
+  nothing there and it stands beside another word of a name. The tool the mention is handed to resolves it against the whole list:
   `same_name(typed, listed, partial=True)` is that directory mode, where the
   typed name may have fewer words (Russian only; other scripts answer False).
 - **Order of lookup.** First the exact key (the folded words, sorted); then the
@@ -154,7 +157,9 @@ person the session already holds is caught there without it:
    plain spaces only (a hyphen only where the stored name has one): a name
    never spans a tab, a line or a table cell. A one-word name keeps its exact
    case, so a lowercase common word that is also a first name never becomes a
-   person. This rule is for every script.
+   person, and is replaced only beside another word of a name (below). A full
+   name is matched before any one-word value, so a first name learned alone
+   never takes the front of the full name. This rule is for every script.
 2. **Other case forms, Russian only.** A window of exactly as many adjacent
    Cyrillic words as a known record (one fewer when the record has a
    patronymic and the window has none), joined by plain spaces, is a
@@ -214,6 +219,35 @@ False alarms these rules make:
 
 The evaluation measures them against a full staff list: ordinary prose, and
 lines that put a staff member's first-name and surname forms side by side.
+
+### A learned one-word name
+
+A first name or a surname alone is not personal data on its own, and the same
+word is often something else: a bouquet called «Роза», a car model a name
+detector once read as a person («Solaris»). So the known-value pass does not
+put a one-word name the session learned over the same word standing alone:
+
+- «Роза» learned from «Звонила Роза» stays text in «букеты «Роза» — 1 500 ₽»,
+  in a heading, in a table cell and in a structured field, with the detector
+  on or off.
+- Where the detector reads it as a name («Роза придёт в пять», «Перезвоните
+  Розе»), it gets the token the session already holds: one person, one token.
+- Beside another word of a name it is still replaced: another one-word name
+  the session learned, an initial or a person's token, in one run of
+  capitalised words joined by plain spaces, across a patronymic the session
+  does not hold («Петрова Роза», «Р. Петрова», «Роза Ивановна Петрова»). Two
+  learned parts written together are a name, and a part is never left as text
+  beside its other part's token.
+- A full name the session learned, a phone, an email, an address and every
+  other kind of value are replaced wherever they stand, as before.
+
+What this gives up, by design: a one-word name the session learned is text
+wherever no detector reads it as a name and no other word of a name stands
+beside it. Where a host runs no detector (on knowledge text or web pages, say)
+that is every lone mention: «Роза придёт к пяти». So is a full name the
+session never learned whole when only one of its words was learned alone:
+«Роза Петрова» after only «Петрова», with the detector off, stays text where
+the surname was replaced before; with the detector on, the detector reads it.
 
 ### Known limits
 

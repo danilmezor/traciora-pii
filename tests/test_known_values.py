@@ -93,9 +93,10 @@ def test_a_value_inside_a_longer_number_or_word_is_left_alone(vault, virtualizer
 
 
 def test_values_with_their_own_punctuation_around_them_are_replaced(vault, virtualizer, scope):
-    name = vault.get_or_create_token(scope, "[PERSON_NAME]", "Marta")
+    # A full name: a one-word name standing alone is left as written (test_learned_word.py).
+    name = vault.get_or_create_token(scope, "[PERSON_NAME]", "Marta Lind")
     plate = vault.get_or_create_token(scope, "[LICENSE_PLATE]", PLATE)
-    text = f"Marta's car ({PLATE}) belongs to Marta. Name:Marta, plate:{PLATE}!"
+    text = f"Marta Lind's car ({PLATE}) belongs to Marta Lind. Name:Marta Lind, plate:{PLATE}!"
     assert virtualizer.anonymize_text(scope, text) == (
         f"{name}'s car ({plate}) belongs to {name}. Name:{name}, plate:{plate}!"
     )
@@ -135,10 +136,10 @@ def test_a_value_added_mid_session_is_known_on_the_next_call(tmp_path, key, vaul
     # A token written by another process on the same vault file is seen too.
     other = PIIVaultStore(db_path=tmp_path / "vault.db", encryption_key=key)
     try:
-        name = other.get_or_create_token(scope, "[PERSON_NAME]", "Marta")
+        name = other.get_or_create_token(scope, "[PERSON_NAME]", "Marta Lind")
     finally:
         other.close()
-    assert virtualizer.anonymize_text(scope, f"{text} by Marta") == (
+    assert virtualizer.anonymize_text(scope, f"{text} by Marta Lind") == (
         f"Ticket for {plate} closed by {name}"
     )
 
@@ -146,11 +147,11 @@ def test_a_value_added_mid_session_is_known_on_the_next_call(tmp_path, key, vaul
 def test_a_rolled_back_token_is_not_kept_as_known(vault, virtualizer, scope):
     with pytest.raises(RuntimeError):
         with vault.batch():
-            vault.get_or_create_token(scope, "[PERSON_NAME]", "Marta")
-            assert virtualizer.anonymize_text(scope, "Marta").startswith("person_name_ref:")
+            vault.get_or_create_token(scope, "[PERSON_NAME]", "Marta Lind")
+            assert virtualizer.anonymize_text(scope, "Marta Lind").startswith("person_name_ref:")
             raise RuntimeError("roll back")
-    lena = vault.get_or_create_token(scope, "[PERSON_NAME]", "Lena")
-    assert virtualizer.anonymize_text(scope, "Marta and Lena") == f"Marta and {lena}"
+    lena = vault.get_or_create_token(scope, "[PERSON_NAME]", "Lena Berg")
+    assert virtualizer.anonymize_text(scope, "Marta Lind and Lena Berg") == f"Marta Lind and {lena}"
 
 
 def test_two_sessions_do_not_share_values(vault, virtualizer, scope):
@@ -168,9 +169,9 @@ def test_a_closed_session_has_no_known_values(vault, virtualizer, scope):
 
 def test_an_excluded_category_stays_visible(vault, scope):
     vault.get_or_create_token(scope, "[LICENSE_PLATE]", PLATE)
-    name = vault.get_or_create_token(scope, "[PERSON_NAME]", "Marta")
+    name = vault.get_or_create_token(scope, "[PERSON_NAME]", "Marta Lind")
     virtualizer = PIIVirtualizer(vault, excluded_categories=["plate"])
-    assert virtualizer.anonymize_text(scope, f"Marta drives {PLATE}") == f"{name} drives {PLATE}"
+    assert virtualizer.anonymize_text(scope, f"Marta Lind drives {PLATE}") == f"{name} drives {PLATE}"
 
 
 def test_a_name_the_second_pass_caught_once_is_replaced_after(vault, scope):

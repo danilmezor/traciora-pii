@@ -1059,6 +1059,16 @@ _LATIN_LETTER_RE = re.compile(r"[A-Za-z\u00c0-\u024f]")
 # A capitalised word right after or right before a span, joined by plain spaces.
 _TITLE_WORD_AFTER = re.compile(r"[ \u00a0]+[A-ZА-ЯЁ][a-zа-яё]")
 _TITLE_WORD_BEFORE = re.compile(r"(?<![\w-])[A-ZА-ЯЁ][a-zа-яё]+[ \u00a0]+$")
+# A word of a name written together with others, joined by plain spaces: a capitalised word,
+# an initial («Р.»), or a person's token. A learned one-word name is a name only in such a run
+# beside another name word the session holds (see _KnownValueMatcher.replace). A run is read
+# at most _NAME_RUN_WORDS words each way.
+_NAME_RUN_WORD = (r"(?:[A-ZА-ЯЁ][a-zа-яё]+(?:-[A-Za-zА-ЯЁа-яё][a-zа-яё]*)*|[A-ZА-ЯЁ]\."
+                  r"|person_name_ref:pe_[0-9a-f]{8})")
+_NAME_RUN_NEXT = re.compile(rf"[ \u00a0]+({_NAME_RUN_WORD})(?![\w-])")
+_NAME_RUN_PREV = re.compile(rf"(?<![\w.:-])({_NAME_RUN_WORD})[ \u00a0]+$")
+_NAME_RUN_WORDS = 3
+_NAME_RUN_REACH = 80  # characters looked back for the word before
 _GLUE = ".-+@/"
 
 
@@ -1357,6 +1367,34 @@ def _trie_pattern(values: Iterable[str], separator: str = _KNOWN_SEPARATOR, char
     return emit(root)
 
 
+def _beside_a_name_word(text: str, start: int, end: int, lone_spans: set[tuple[int, int]]) -> bool:
+    """Whether the one-word name at ``[start, end)`` stands in a run of name words with
+    another word of a name: a learned one-word name (*lone_spans*), an initial, a person's
+    token. The run may pass over capitalised words the session does not hold (a patronymic)."""
+    def counts(match: re.Match) -> bool:
+        word = match.group(1)
+        return (match.span(1) in lone_spans or word.endswith(".")
+                or word.startswith("person_name_ref:"))
+
+    pos = end
+    for _ in range(_NAME_RUN_WORDS):
+        match = _NAME_RUN_NEXT.match(text, pos)
+        if match is None:
+            break
+        if counts(match):
+            return True
+        pos = match.end()
+    pos = start
+    for _ in range(_NAME_RUN_WORDS):
+        match = _NAME_RUN_PREV.search(text, max(0, pos - _NAME_RUN_REACH), pos)
+        if match is None:
+            break
+        if counts(match):
+            return True
+        pos = match.start()
+    return False
+
+
 class _KnownValueMatcher:
     """One compiled pattern over a session's known values."""
 
@@ -1398,10 +1436,12 @@ class _KnownValueMatcher:
                     lone.add(significant)
         if not folded and not exact and not names:
             return None
+        # Full names first: at one position the first alternative that matches wins, and a
+        # one-word value («Роза») must never take the front of a full name («Роза Петрова»).
         union = "|".join(
-            ([f"(?i:{_trie_pattern(folded)})"] if folded else [])
+            ([f"(?i:{_trie_pattern(names, separator='', char=_name_char)})"] if names else [])
+            + ([f"(?i:{_trie_pattern(folded)})"] if folded else [])
             + ([_trie_pattern(exact)] if exact else [])
-            + ([f"(?i:{_trie_pattern(names, separator='', char=_name_char)})"] if names else [])
         )
         # Compiled outside re's module cache: that cache is process-wide, would
         # keep up to 512 of these large patterns, and with them the session's
@@ -1413,7 +1453,15 @@ class _KnownValueMatcher:
                 deferred: list | None = None, fresh: set[str] | frozenset[str] = frozenset()) -> str:
         """Each known value in *text* becomes its token.
 
-        With *deferred* given, a one-word name standing next to a capitalised word
+        A one-word name (a first name, a surname) is a name here only beside another
+        word of a name the session holds: another learned one-word name, an initial or
+        a person's token, in one run of capitalised words joined by plain spaces («Петрова
+        Роза», «Р. Петрова», «Роза Ивановна Петрова»). Standing alone it is left as
+        written: alone it is not personal data, and the same word is often something
+        else («Роза», a bouquet; «Solaris», a car). A name pass still reads it there and
+        gives it the token the session holds.
+
+        With *deferred* given, such a one-word name next to a capitalised word
         is left alone and noted there: it may be part of a full name the detector
         is about to find («Кондратьев» in «Кондратьев Елисей Фомич»), which must
         get its own token rather than be cut. The caller runs the pass again
@@ -1424,8 +1472,7 @@ class _KnownValueMatcher:
         александра иванова»).
         """
         token_starts = [start for start, _ in token_spans]
-        parts: list[str] = []
-        pos = 0
+        found: list[tuple[int, int, str, bool]] = []
         for match in self._pattern.finditer(text):
             start, end = match.span()
             i = bisect.bisect_right(token_starts, start) - 1
@@ -1440,7 +1487,15 @@ class _KnownValueMatcher:
                      or self._exact.get(_significant(span)))
             if token is None:
                 continue
-            if (deferred is not None and _significant(span) in self._lone
+            found.append((start, end, token, _significant(span) in self._lone))
+        lone_spans = {(start, end) for start, end, _, lone in found if lone}
+        parts: list[str] = []
+        pos = 0
+        for start, end, token, lone in found:
+            if lone and not _beside_a_name_word(text, start, end, lone_spans):
+                continue
+            span = text[start:end]
+            if (deferred is not None and lone
                     and (_TITLE_WORD_AFTER.match(text, end) or _TITLE_WORD_BEFORE.search(text, 0, start))):
                 deferred.append((start, end))
                 continue
