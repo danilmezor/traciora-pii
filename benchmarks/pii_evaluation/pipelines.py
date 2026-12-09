@@ -57,6 +57,7 @@ from traciora_pii.redaction import PIIRedactor
 
 from benchmarks.pii_evaluation.dataset import EvalQuery
 from benchmarks.pii_evaluation.tools import (
+    IDENTITY_TOOLS,
     SYSTEM_PROMPT,
     InvocationLog,
     ToolInvocation,
@@ -78,7 +79,7 @@ def _filter_tools_for_query(tools: Sequence[BaseTool], query: EvalQuery) -> Sequ
     """
     allow = getattr(query, "available_tools", ()) or ()
     if not allow:
-        return tools
+        return [t for t in tools if t.name not in IDENTITY_TOOLS]
     allowed = set(allow)
     filtered = [t for t in tools if t.name in allowed]
     missing = allowed - {t.name for t in filtered}

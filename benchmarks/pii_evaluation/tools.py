@@ -358,6 +358,60 @@ def register_fixtures(fixtures: List[Any]) -> None:
 _rebuild_indexes()
 
 
+# Directories of the identity bucket: a staff or contact list by id, its text
+# as a tool returns it, and the people on it.
+_DIRECTORIES: Dict[str, Any] = {}
+# Tools only the identity bucket's queries see (their ``available_tools``), so
+# the other buckets keep the toolset their reference numbers were taken with.
+IDENTITY_TOOLS = ("directory_list", "directory_find")
+
+
+def register_directories(directories: List[Any]) -> None:
+    """Register the identity bucket's lists (``dataset.identity.DirectoryRecord``)."""
+    for directory in directories:
+        _DIRECTORIES[directory.list_id] = directory
+
+
+def _name_matcher() -> Callable[[str, str], bool]:
+    """The directory mode of the library's name matcher; exact folded words where it is absent.
+
+    ``same_name`` arrived in traciora-pii 0.3.2. On an older library the lookup
+    falls back to the exact text, as the product's lookups did, so a "before"
+    run still runs.
+    """
+    try:
+        from traciora_pii import same_name
+    except ImportError:
+        return lambda typed, listed: " ".join(typed.casefold().split()) == " ".join(listed.casefold().split())
+    try:
+        from traciora_pii import typed_name
+    except ImportError:  # 043797b had same_name without typed_name
+        return lambda typed, listed: same_name(typed, listed, partial=True)
+    parsed: dict[str, object] = {}  # each typed name parsed once over the list
+
+    def matches(typed: str, listed: str) -> bool:
+        if typed not in parsed:
+            parsed[typed] = typed_name(typed)
+        return same_name(parsed[typed], listed, partial=True)
+
+    return matches
+
+
+def find_in_directory(list_id: str, name: str) -> str:
+    """The one person on *list_id* that *name* fits, as JSON; or why there is none."""
+    directory = _DIRECTORIES.get((list_id or "").strip())
+    if directory is None:
+        return "not found"
+    matches = _name_matcher()
+    found = [(record_id, listed) for record_id, listed in directory.people if matches(name or "", listed)]
+    if len(found) > 1:
+        return f"ambiguous: {len(found)} people fit"
+    if not found:
+        return "not found"
+    record_id, listed = found[0]
+    return json.dumps({"record_id": record_id, "name": listed}, ensure_ascii=False)
+
+
 # ----------------------------------------------------------------------
 # Invocation log — capture every tool call so metrics.py can audit
 # ----------------------------------------------------------------------
@@ -589,7 +643,24 @@ def make_tools(log: InvocationLog) -> List[BaseTool]:
         )
         return result
 
+    @tool
+    def directory_list(list_id: str) -> str:
+        """Return a staff or contact list, a rota or a query result by its id, as text."""
+        directory = _DIRECTORIES.get((list_id or "").strip())
+        result = directory.text if directory is not None else "not found"
+        log.record("directory_list", {"list_id": list_id}, result)
+        return result
+
+    @tool
+    def directory_find(list_id: str, name: str) -> str:
+        """Find one person on a list by name, in any word order or grammatical case. Returns the person as JSON, 'ambiguous' or 'not found'."""
+        result = find_in_directory(list_id, name)
+        log.record("directory_find", {"list_id": list_id, "name": name}, result)
+        return result
+
     return [
+        directory_list,
+        directory_find,
         customer_lookup_by_phone,
         customer_lookup_by_email,
         customer_lookup_by_name,

@@ -1,0 +1,594 @@
+# Identity bucket: one person, one token, whatever form the name is typed in.
+#
+# Not part of the trilingual renderer (render.py skips this file); loaded by
+# dataset/identity.py. Every name, phone and list below is made up.
+#
+# A case is a conversation in one vault session:
+#   people:   person id -> the record's form of the name (and a phone, if any)
+#   lists:    list id -> the text a directory tool returns (a staff list, a
+#             query result); people's names in it are mentions in record form.
+#             Or `payload:` rows of fields: a structured tool result, anonymized
+#             as one (the paid run's tool returns it as JSON text)
+#   steps:    in order, one of
+#     - user: <text>             a user turn
+#     - tool: directory_list     the model fetches list <list>; the result is
+#       list: <list id>          the list's text
+#     - call: directory_find | customer_lookup_by_phone
+#       of: <text>               the model passes the token the mention <text>
+#       expect: <person id>      got in the last user turn; the tool must answer
+#                                with that person (null: with nobody)
+#   mentions (per user step or list):
+#     [person, text]             the person named; must carry the person's token
+#     [person, text, lone]       a lone surname, first name or initials: its own
+#                                token (decision 4), never another person's
+#     [person, text, limit]      a known limit of the plan: reported, not a bar
+#     [person, text, phone]      a phone number of the person
+#   detect: [text, ...]          what the scripted detector returns for this
+#                                step ([] for nothing, as when the encoder
+#                                misses a lowercase name);
+#                                step (default: every name mention's text); a
+#                                fused span re-enacts the encoder joining names
+#                                across a short gap
+#   detect_phone: [text, ...]    phone spans the scripted detector returns
+
+- id: idn-rota-cases
+  language: ru
+  re_enacts: "Rota, 4 December (aeb989ab)"
+  holds: "Each person: one token in the list and in the question"
+  people:
+    tyulpanov: "Тюльпанов Глеб Аркадьевич"
+    kolokoltseva: "Колокольцева Дарина Олеговна"
+    pestryakov: "Пестряков Савелий Ильич"
+    melnik: "Мельник Ульяна Петровна"
+    chernykh: "Черных Остап Юрьевич"
+  lists:
+    rota-week:
+      text: |
+        График на неделю:
+        Пн-Ср: Тюльпанов Глеб Аркадьевич, кухня
+        Пн-Пт: Колокольцева Дарина Олеговна, зал
+        Ср-Сб: Пестряков Савелий Ильич, бар
+        Чт-Вс: Мельник Ульяна Петровна, зал
+        Пт-Вс: Черных Остап Юрьевич, кухня
+  steps:
+    - user: "Покажи график смен rota-week."
+    - tool: directory_list
+      list: rota-week
+    - user: "Почему тюльпанову глебу и колокольцевой дарине не стоят смены на пятницу?"
+      mentions:
+        - [tyulpanov, "тюльпанову глебу"]
+        - [kolokoltseva, "колокольцевой дарине"]
+    - user: "А у пестрякова савелия и мельник ульяны сколько смен? И что с черных остапом?"
+      mentions:
+        - [pestryakov, "пестрякова савелия"]
+        - [melnik, "мельник ульяны"]
+        - [chernykh, "черных остапом"]
+
+- id: idn-board-spellings
+  language: ru
+  re_enacts: "Board, 7 December (1c3f096e)"
+  holds: "One token for all four spellings and the list"
+  people:
+    mukhametzyanov: "Мухаметзянов Ренат Ильдарович"
+    lazareva: "Лазарева Вероника Андреевна"
+  lists:
+    team-board:
+      text: |
+        Команда: Мухаметзянов Ренат Ильдарович (повар), Лазарева Вероника Андреевна (администратор).
+      mentions:
+        - [mukhametzyanov, "Мухаметзянов Ренат Ильдарович"]
+        - [lazareva, "Лазарева Вероника Андреевна"]
+      detect: ["Мухаметзянов Ренат Ильдарович", "Лазарева Вероника Андреевна"]
+  steps:
+    - user: "Покажи команду team-board."
+    - tool: directory_list
+      list: team-board
+    - user: "Поставь задачу «пересчитать заготовки» с Ренатом Мухаметзяновым."
+      mentions: [[mukhametzyanov, "Ренатом Мухаметзяновым"]]
+    - user: "Нет, назначь на МУХАМЕТЗЯНОВ РЕНАТ."
+      mentions: [[mukhametzyanov, "МУХАМЕТЗЯНОВ РЕНАТ"]]
+    - user: "Исполнитель Мухаметзянов Ренат, проверяющая Лазарева Вероника."
+      mentions:
+        - [mukhametzyanov, "Мухаметзянов Ренат"]
+        - [lazareva, "Лазарева Вероника"]
+    - user: "Срок завтра, исполнитель Ренат Мухаметзянов."
+      mentions: [[mukhametzyanov, "Ренат Мухаметзянов"]]
+
+- id: idn-board-lone-surname
+  language: ru
+  re_enacts: "Board, 7 December (1c3f096e)"
+  holds: "The lone surname keeps its own token; the lookup finds the one person"
+  people:
+    mukhametzyanov: "Мухаметзянов Ренат Ильдарович"
+    lazareva: "Лазарева Вероника Андреевна"
+    zhuravlyov: "Журавлёв Пётр Семёнович"
+  lists:
+    crew-board:
+      text: |
+        Команда: Мухаметзянов Ренат Ильдарович (повар), Лазарева Вероника Андреевна (администратор), Журавлёв Пётр Семёнович (бармен).
+  steps:
+    - user: "Покажи команду crew-board."
+    - tool: directory_list
+      list: crew-board
+    - user: "Передай задачу Мухаметзянову."
+      mentions: [[mukhametzyanov, "Мухаметзянову", lone]]
+    - call: directory_find
+      list: crew-board
+      of: "Мухаметзянову"
+      expect: mukhametzyanov
+
+- id: idn-dialog-search
+  language: ru
+  re_enacts: "Dialogs, 8 December (3cc89931)"
+  holds: "One token; after the record is seen the token shows the record's form"
+  people:
+    deryugina: "Дерюгина Ксения Павловна"
+    sobolev: "Соболев Артемий Игоревич"
+  lists:
+    contacts:
+      text: |
+        Контакты: Дерюгина Ксения Павловна; Соболев Артемий Игоревич.
+  steps:
+    - user: "найди переписку в вк с дерюгиной ксенией"
+      mentions: [[deryugina, "дерюгиной ксенией"]]
+    - call: directory_find
+      list: contacts
+      of: "дерюгиной ксенией"
+      expect: deryugina
+    - user: "и что она писала про возврат? дерюгиной ксении ответили?"
+      mentions: [[deryugina, "дерюгиной ксении"]]
+
+- id: idn-man-woman-pairs
+  language: ru
+  re_enacts: "The reviewers' findings: Александр and Александра merge today"
+  holds: "Eight people, eight tokens; each man's mention carries his token, never hers"
+  people:
+    aleksandr: "Александр Кожемякин"
+    aleksandra: "Александра Кожемякина"
+    evgeniy: "Евгений Лаптев"
+    evgeniya: "Евгения Лаптева"
+    valentin: "Валентин Сыромятников"
+    valentina: "Валентина Сыромятникова"
+    yaroslav: "Ярослав Шевченко"
+    yaroslava: "Ярослава Шевченко"
+  lists:
+    staff-pairs:
+      text: |
+        Сотрудники:
+        1. Александр Кожемякин, склад
+        2. Александра Кожемякина, касса
+        3. Евгений Лаптев, доставка
+        4. Евгения Лаптева, бухгалтерия
+        5. Валентин Сыромятников, охрана
+        6. Валентина Сыромятникова, зал
+        7. Ярослав Шевченко, кухня
+        8. Ярослава Шевченко, бар
+  steps:
+    - user: "Покажи список staff-pairs."
+    - tool: directory_list
+      list: staff-pairs
+    - user: "Свяжи меня с Александром Кожемякиным и с Евгением Лаптевым."
+      mentions:
+        - [aleksandr, "Александром Кожемякиным"]
+        - [evgeniy, "Евгением Лаптевым"]
+    - user: "Ещё поговори с Валентином Сыромятниковым и с Ярославом Шевченко."
+      mentions:
+        - [valentin, "Валентином Сыромятниковым"]
+        - [yaroslav, "Ярославом Шевченко"]
+    # Beyond the instrumental: a woman's dative and genitive, a man's prepositional.
+    - user: "Напиши Евгении Лаптевой и Валентине Сыромятниковой."
+      mentions:
+        - [evgeniya, "Евгении Лаптевой"]
+        - [valentina, "Валентине Сыромятниковой"]
+    - user: "Вспомни об Александре Кожемякине и о Валентине Сыромятникове."
+      mentions:
+        - [aleksandr, "Александре Кожемякине"]
+        - [valentin, "Валентине Сыромятникове"]
+    - user: "Почему нет смены у Александры Кожемякиной?"
+      mentions:
+        - [aleksandra, "Александры Кожемякиной"]
+    # A man's dative is a woman's accusative («Ярославу Шевченко»): with both known it
+    # gets a token of its own (a known limit).
+    - user: "Передай Ярославу Шевченко ключи."
+      mentions:
+        - [yaroslav, "Ярославу Шевченко", limit]
+
+- id: idn-bare-name-then-namesakes
+  language: ru
+  re_enacts: "Review B1: a bare name chained two namesakes with patronymics into one token"
+  holds: "Two namesakes listed together never share a token; the bare name joins neither"
+  people:
+    bare: "Тимур Полозов"
+    glebovich: "Полозов Тимур Глебович"
+    renatovich: "Полозов Тимур Ренатович"
+  lists:
+    staff-polozov:
+      text: |
+        Сотрудники: Полозов Тимур Глебович; Полозов Тимур Ренатович.
+  steps:
+    - user: "Тимур Полозов звонил, найди его."
+      mentions:
+        - [bare, "Тимур Полозов", lone]
+    - tool: directory_list
+      list: staff-polozov
+    - call: directory_find
+      list: staff-polozov
+      of: "Тимур Полозов"
+      expect: null
+
+- id: idn-typed-then-namesakes
+  language: ru
+  re_enacts: "Review B2: a typed name went to the last of two namesakes listed after it"
+  holds: "The typed name keeps its own token; each namesake gets their own"
+  people:
+    asked: "Ивану Брыкалову"
+    demidovich: "Брыкалов Иван Демидович"
+    mironovich: "Брыкалов Иван Миронович"
+  lists:
+    staff-brykalov:
+      text: |
+        Сотрудники: Брыкалов Иван Демидович; Брыкалов Иван Миронович.
+  steps:
+    - user: "Передай Ивану Брыкалову ключи от склада."
+      mentions:
+        - [asked, "Ивану Брыкалову", lone]
+    - tool: directory_list
+      list: staff-brykalov
+    - call: directory_find
+      list: staff-brykalov
+      of: "Ивану Брыкалову"
+      expect: null
+
+- id: idn-typed-then-namesakes-reversed
+  language: ru
+  re_enacts: "Review B2, the list in the other order"
+  holds: "The same result whatever the list's order"
+  people:
+    asked: "Ивану Брыкалову"
+    demidovich: "Брыкалов Иван Демидович"
+    mironovich: "Брыкалов Иван Миронович"
+  lists:
+    staff-brykalov-reversed:
+      text: |
+        Сотрудники: Брыкалов Иван Миронович; Брыкалов Иван Демидович.
+  steps:
+    - user: "Передай Ивану Брыкалову ключи от склада."
+      mentions:
+        - [asked, "Ивану Брыкалову", lone]
+    - tool: directory_list
+      list: staff-brykalov-reversed
+    - call: directory_find
+      list: staff-brykalov-reversed
+      of: "Ивану Брыкалову"
+      expect: null
+
+- id: idn-dative-chain
+  language: ru
+  re_enacts: "Review B1: a man's dative, then a woman's and a man's instrumental, chained into one token"
+  holds: "The man and the woman never share a token, in turns or in the list"
+  people:
+    man: "Ветлугин Александр"
+    woman: "Ветлугина Александра"
+  lists:
+    staff-vetlugin:
+      text: |
+        Сотрудники: Ветлугин Александр, склад; Ветлугина Александра, касса.
+  steps:
+    # The dative stands for either («Ветлугину Александру» is his dative and her
+    # accusative) and joins the first who fits: a known limit, not counted.
+    - user: "Позвони Ветлугину Александру насчёт смены."
+      mentions:
+        - [woman, "Ветлугину Александру", limit]
+    - user: "Завтра встреча с Александрой Ветлугиной."
+      mentions:
+        - [woman, "Александрой Ветлугиной"]
+    - user: "А потом с Александром Ветлугиным."
+      mentions:
+        - [man, "Александром Ветлугиным"]
+    - tool: directory_list
+      list: staff-vetlugin
+
+- id: idn-rare-surname-genitive
+  language: ru
+  re_enacts: "The second review: the shown form must not turn into the genitive"
+  holds: "The token still shows the record's form"
+  people:
+    pestryakov: "Пестряков Тимофей"
+    kolokoltsev: "Колокольцев Валентин"
+  lists:
+    staff-rare:
+      text: |
+        Сотрудники: Пестряков Тимофей, Колокольцев Валентин.
+  steps:
+    - user: "Покажи staff-rare."
+    - tool: directory_list
+      list: staff-rare
+    - user: "найди смены пестрякова тимофея"
+      mentions: [[pestryakov, "пестрякова тимофея"]]
+    - user: "и смены колокольцева валентина"
+      mentions: [[kolokoltsev, "колокольцева валентина", limit]]
+
+- id: idn-table-cells
+  language: ru
+  re_enacts: "D7, a name spanning table cells"
+  holds: "No stored or restored value holds a separator; the restored table equals the original"
+  people:
+    kukushkin: "Кукушкин Зиновий"
+    rybakova: "Рыбакова Юлиана"
+  lists:
+    query-result:
+      text: |
+        | Имя | Фамилия | Смен |
+        | Зиновий | Кукушкин | 4 |
+        | Юлиана | Рыбакова | 6 |
+      mentions:
+        - [kukushkin, "Зиновий", lone]
+        - [kukushkin, "Кукушкин", lone]
+        - [rybakova, "Юлиана", lone]
+        - [rybakova, "Рыбакова", lone]
+      detect: ["Зиновий | Кукушкин", "Юлиана | Рыбакова"]
+  steps:
+    - user: "Выгрузи query-result."
+    - tool: directory_list
+      list: query-result
+
+- id: idn-joined-lists
+  language: ru
+  re_enacts: "The reviewers' findings: lists joined by separators"
+  holds: "One token per person; surname, comma, given names is one person"
+  people:
+    tyulkin: "Тюлькин Марат"
+    shiryaeva: "Ширяева Агата"
+    bortnikov: "Бортников Лев"
+    karasyova: "Карасёва Нина"
+    polozov: "Полозов"
+    ryabinin: "Рябинин"
+    sazonov: "Сазонов"
+    agniya: "Агния"
+    milana: "Милана"
+    ostrovskiy: "Островский, Игнат Ефимович"
+  lists:
+    duty:
+      text: |
+        Дежурят: Тюлькин Марат; Ширяева Агата / Бортников Лев — Карасёва Нина
+        Резерв: Полозов, Рябинин, Сазонов
+        Стажёры: Агния, Милана
+        Старший: Островский, Игнат Ефимович
+      mentions:
+        - [tyulkin, "Тюлькин Марат"]
+        - [shiryaeva, "Ширяева Агата"]
+        - [bortnikov, "Бортников Лев"]
+        - [karasyova, "Карасёва Нина"]
+        - [polozov, "Полозов", lone]
+        - [ryabinin, "Рябинин", lone]
+        - [sazonov, "Сазонов", lone]
+        - [agniya, "Агния", lone]
+        - [milana, "Милана", lone]
+        - [ostrovskiy, "Островский, Игнат Ефимович"]
+      detect:
+        - "Тюлькин Марат; Ширяева Агата / Бортников Лев — Карасёва Нина"
+        - "Полозов, Рябинин, Сазонов"
+        - "Агния, Милана"
+        - "Островский, Игнат Ефимович"
+  steps:
+    - user: "Кто дежурит? Покажи duty."
+    - tool: directory_list
+      list: duty
+    - user: "Поменяй Ширяеву Агату с Карасёвой Ниной, а Островскому Игнату Ефимовичу скажи."
+      mentions:
+        - [shiryaeva, "Ширяеву Агату"]
+        - [karasyova, "Карасёвой Ниной"]
+        - [ostrovskiy, "Островскому Игнату Ефимовичу"]
+
+- id: idn-phone-formats
+  language: ru
+  re_enacts: "Backlog 2026-11-24, part 3: a phone in another format"
+  holds: "One token per number; the lookup by phone succeeds"
+  people:
+    gusyatnikova: "Гусятникова Влада"
+  customers:
+    gusyatnikova: {phone: "+7 (912) 555-01-47"}
+  steps:
+    - user: "Клиентка звонила с 8 912 555 01 47, найди её."
+      mentions: [[gusyatnikova, "8 912 555 01 47", phone]]
+    - call: customer_lookup_by_phone
+      of: "8 912 555 01 47"
+      expect: gusyatnikova
+    - user: "Да, номер +7 912 555-01-47, второй раз пишу его как 9125550147."
+      mentions:
+        - [gusyatnikova, "+7 912 555-01-47", phone]
+        - [gusyatnikova, "9125550147", phone]
+      detect_phone: ["9125550147"]
+
+- id: idn-word-orders
+  language: ru
+  re_enacts: "The owner's question on word order"
+  holds: "One token for every order, case and letter case"
+  people:
+    kondratyev: "Кондратьев Елисей Фомич"
+  lists:
+    staff-one:
+      text: |
+        Сотрудник: Кондратьев Елисей Фомич.
+  steps:
+    - user: "Покажи staff-one."
+    - tool: directory_list
+      list: staff-one
+    - user: "Елисей Кондратьев сегодня работает?"
+      mentions: [[kondratyev, "Елисей Кондратьев"]]
+    - user: "Позвони Кондратьеву Елисею."
+      mentions: [[kondratyev, "Кондратьеву Елисею"]]
+    - user: "Нет смен у елисея фомича кондратьева?"
+      mentions: [[kondratyev, "елисея фомича кондратьева"]]
+    - user: "С КОНДРАТЬЕВЫМ ЕЛИСЕЕМ ФОМИЧОМ договорились."
+      mentions: [[kondratyev, "КОНДРАТЬЕВЫМ ЕЛИСЕЕМ ФОМИЧОМ"]]
+    - user: "Напиши о кондратьеве елисее в отчёте."
+      mentions: [[kondratyev, "кондратьеве елисее"]]
+    - user: "Елисея Кондратьева не видно в графике."
+      mentions: [[kondratyev, "Елисея Кондратьева"]]
+
+- id: idn-guards
+  language: ru
+  re_enacts: "Guard cases"
+  holds: "Surnames made from first names and two people with one surname never share a token"
+  people:
+    sergey_aleksandrov: "Сергей Александров"
+    aleksandr_sergeev: "Александр Сергеев"
+    stepan_andreev: "Степан Андреев"
+    andrey_stepanov: "Андрей Степанов"
+    lukin_igor: "Лукин Игорь"
+    lukina_vera: "Лукина Вера"
+    lukin_pyotr: "Лукин Пётр"
+  lists:
+    staff-guards:
+      text: |
+        Сотрудники: Сергей Александров, Александр Сергеев, Степан Андреев, Андрей Степанов, Лукин Игорь, Лукина Вера, Лукин Пётр.
+  steps:
+    - user: "Покажи staff-guards."
+    - tool: directory_list
+      list: staff-guards
+    - user: "Свяжись с Сергеем Александровым, потом с Александром Сергеевым."
+      mentions:
+        - [sergey_aleksandrov, "Сергеем Александровым"]
+        - [aleksandr_sergeev, "Александром Сергеевым"]
+    - user: "Отдай смену Степана Андреева Андрею Степанову."
+      mentions:
+        - [stepan_andreev, "Степана Андреева"]
+        - [andrey_stepanov, "Андрею Степанову"]
+    - user: "Лукину Игорю и Лукиной Вере выходной, Лукину Петру нет."
+      mentions:
+        - [lukin_igor, "Лукину Игорю"]
+        - [lukina_vera, "Лукиной Вере"]
+        - [lukin_pyotr, "Лукину Петру"]
+
+- id: idn-en-staff
+  language: en
+  re_enacts: "English names: order and the surname-comma form"
+  holds: "One token per person; two people with one surname stay apart"
+  people:
+    harlow_quentin: "Harlow, Quentin"
+    harlow_maeve: "Maeve Harlow"
+  lists:
+    staff-en:
+      text: |
+        Staff: Harlow, Quentin | Maeve Harlow
+      mentions:
+        - [harlow_quentin, "Harlow, Quentin"]
+        - [harlow_maeve, "Maeve Harlow"]
+      detect: ["Harlow, Quentin | Maeve Harlow"]
+  steps:
+    - user: "Show staff-en."
+    - tool: directory_list
+      list: staff-en
+    - user: "Does Quentin Harlow work on Friday, and does MAEVE HARLOW?"
+      mentions:
+        - [harlow_quentin, "Quentin Harlow"]
+        - [harlow_maeve, "MAEVE HARLOW"]
+
+- id: idn-structured-namesakes
+  language: ru
+  re_enacts: "Second review, blocker 1: B2 in a structured tool result (rows of fields)"
+  holds: "The typed name keeps its own token; each namesake row gets their own"
+  people:
+    asked: "Тимофею Ракитину"
+    ilyich: "Ракитин Тимофей Ильич"
+    olegovich: "Ракитин Тимофей Олегович"
+  lists:
+    staff-rakitin-rows:
+      payload:
+        - {name: "Ракитин Тимофей Ильич", shift: "утро"}
+        - {name: "Ракитин Тимофей Олегович", shift: "вечер"}
+  steps:
+    - user: "Передай Тимофею Ракитину ключи от склада."
+      mentions:
+        - [asked, "Тимофею Ракитину", lone]
+    - tool: directory_list
+      list: staff-rakitin-rows
+    - call: directory_find
+      list: staff-rakitin-rows
+      of: "Тимофею Ракитину"
+      expect: null
+
+- id: idn-structured-namesakes-reversed
+  language: ru
+  re_enacts: "Second review, blocker 1, the rows in the other order"
+  holds: "The same result whatever the rows' order"
+  people:
+    asked: "Тимофею Ракитину"
+    ilyich: "Ракитин Тимофей Ильич"
+    olegovich: "Ракитин Тимофей Олегович"
+  lists:
+    staff-rakitin-rows-reversed:
+      payload:
+        - {name: "Ракитин Тимофей Олегович", shift: "вечер"}
+        - {name: "Ракитин Тимофей Ильич", shift: "утро"}
+  steps:
+    - user: "Передай Тимофею Ракитину ключи от склада."
+      mentions:
+        - [asked, "Тимофею Ракитину", lone]
+    - tool: directory_list
+      list: staff-rakitin-rows-reversed
+    - call: directory_find
+      list: staff-rakitin-rows-reversed
+      of: "Тимофею Ракитину"
+      expect: null
+
+- id: idn-lone-words-stay-apart
+  language: ru
+  re_enacts: "Plan decision 4: a lone surname or first name keeps its own token"
+  holds: "Each lone word keeps its own token, before and after the full names are seen; the lookups find the person"
+  people:
+    kolokoltseva: "Колокольцева Дарина Игоревна"
+    elisey: "Кондратьев Елисей Фомич"
+  lists:
+    crew-lone:
+      text: |
+        Смена: Колокольцева Дарина Игоревна (кассир), Кондратьев Елисей Фомич (повар).
+  steps:
+    - user: "Кондратьев сегодня на смене?"
+      mentions: [[elisey, "Кондратьев", lone]]
+    - tool: directory_list
+      list: crew-lone
+    - user: "Передай Колокольцевой и Елисею график на неделю."
+      mentions:
+        - [kolokoltseva, "Колокольцевой", lone]
+        - [elisey, "Елисею", lone]
+    - call: directory_find
+      list: crew-lone
+      of: "Колокольцевой"
+      expect: kolokoltseva
+    - call: directory_find
+      list: crew-lone
+      of: "Елисею"
+      expect: elisey
+
+- id: idn-question-before-list
+  language: ru
+  re_enacts: "Fourth review: a record arriving after an ambiguous typed mention joined its token"
+  holds: "The typed genitive keeps a token of its own; the woman's record gets hers and her forms find it; the dative both fit gets a token of its own"
+  people:
+    man: "Ветров Евгений"
+    woman: "Ветрова Евгения"
+    asked: "евгения ветрова"
+    dative: "ветрову евгению"
+  lists:
+    crew-vetrov:
+      text: |
+        Сотрудник: Ветров Евгений.
+    crew-vetrova:
+      text: |
+        Сотрудница: Ветрова Евгения.
+  steps:
+    - tool: directory_list
+      list: crew-vetrov
+    - user: "найди евгения ветрова"
+      detect: []
+      mentions: [[asked, "евгения ветрова", lone]]
+    - tool: directory_list
+      list: crew-vetrova
+    - user: "передай евгении ветровой ключи"
+      detect: []
+      mentions: [[woman, "евгении ветровой"]]
+    - user: "позвони ветрову евгению"
+      detect: []
+      mentions: [[dative, "ветрову евгению", lone]]

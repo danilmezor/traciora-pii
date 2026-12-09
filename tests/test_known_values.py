@@ -216,3 +216,287 @@ def test_known_values_decrypt_only_what_is_new(vault, scope, monkeypatch):
     grown = vault.known_values(scope)
     assert grown is not first and len(grown.values) == 6 and len(decrypted) == 6
     assert grown.values[-1].raw_value == "user5@example.com"
+
+
+# ----------------------------------------------------------------------
+# One person, one token: a name in another form joins its token
+# ----------------------------------------------------------------------
+
+class Names:
+    """A second pass that finds the listed names wherever they appear, as a detector would.
+
+    The lemma is the one the encoder gives, so a test also shows the lemma no
+    longer decides identity.
+    """
+
+    def __init__(self, *names):
+        self.names = list(names)
+
+    def detect(self, text):
+        from traciora_pii._detector_common import normalize_person_lemma
+
+        found, taken = [], []
+        for name in sorted(self.names, key=len, reverse=True):
+            start = text.find(name)
+            while start >= 0:
+                end = start + len(name)
+                if not any(start < right and left < end for left, right in taken):
+                    taken.append((start, end))
+                    found.append(SimpleNamespace(detector="fake", start=start, end=end, placeholder="[PERSON_NAME]",
+                                                 lemma=normalize_person_lemma(name, name.lower())))
+                start = text.find(name, end)
+        return sorted(found, key=lambda f: f.start)
+
+
+def _names_virtualizer(vault, *names):
+    return PIIVirtualizer(vault, second_pass_detector=Names(*names), excluded_categories=[])
+
+
+RECORD = "Сухомлинов Александр"
+TYPED = "Александром Сухомлиновым"
+
+
+def test_typed_then_record_is_one_token_that_shows_the_record(vault, scope):
+    virtualizer = _names_virtualizer(vault, RECORD, TYPED)
+    (typed,) = _tokens(virtualizer.anonymize_text(scope, f"смены с {TYPED}"))
+    (record,) = _tokens(virtualizer.anonymize_structured(scope, f"График: {RECORD}, кухня"))
+    assert typed == record
+    assert vault.resolve_token(scope, typed) == RECORD
+
+
+def test_record_then_typed_is_one_token_that_shows_the_record(vault, scope):
+    virtualizer = _names_virtualizer(vault, RECORD, TYPED)
+    (record,) = _tokens(virtualizer.anonymize_structured(scope, f"График: {RECORD}, кухня"))
+    (typed,) = _tokens(virtualizer.anonymize_text(scope, f"смены с {TYPED}"))
+    assert typed == record
+    assert vault.resolve_token(scope, record) == RECORD
+
+
+def test_two_people_who_fit_give_a_new_token(vault, scope):
+    first, second, typed = "Иванов Пётр Сергеевич", "Иванов Пётр Андреевич", "Иванову Петру"
+    virtualizer = _names_virtualizer(vault, first, second, typed)
+    one, two = _tokens(virtualizer.anonymize_structured(scope, f"{first}; {second}"))
+    (asked,) = _tokens(virtualizer.anonymize_text(scope, f"Передай {typed}"))
+    assert len({one, two, asked}) == 3
+    assert vault.resolve_token(scope, asked) == typed
+
+
+def test_a_token_stored_under_the_old_lemma_keeps_its_identity(vault, scope):
+    # Before this change the second pass keyed a name on pymorphy3's first-parse lemma.
+    old = vault.get_or_create_token(scope, "[PERSON_NAME]", RECORD, normalization_key="сухомлин александр")
+    virtualizer = _names_virtualizer(vault, TYPED)
+    assert _tokens(virtualizer.anonymize_text(scope, f"с {TYPED}")) == [old]
+
+
+def test_a_woman_under_the_old_lemma_does_not_take_a_man_whose_sorted_words_equal_it(vault, scope):
+    # The old lemma of «Александра Кожемякина» is «кожемякин александр»: the man's sorted words,
+    # and the man's own old lemma too, so before this change the two were one token.
+    from traciora_pii._detector_common import normalize_person_lemma
+
+    woman_name, man_name = "Александра Кожемякина", "Кожемякин Александр"
+    old_key = normalize_person_lemma(woman_name, woman_name.lower())
+    assert old_key == "кожемякин александр" == normalize_person_lemma(man_name, man_name.lower())
+    woman = vault.get_or_create_token(scope, "[PERSON_NAME]", woman_name, normalization_key=old_key)
+    virtualizer = _names_virtualizer(vault, man_name)
+    (man,) = _tokens(virtualizer.anonymize_text(scope, f"{man_name} на смене"))
+    assert man != woman
+
+
+def test_two_forms_of_one_new_name_in_one_text_are_one_token(vault, scope):
+    virtualizer = _names_virtualizer(vault, RECORD, TYPED)
+    tokens = _tokens(virtualizer.anonymize_text(scope, f"Поговори с {TYPED}: {RECORD} сегодня дежурит"))
+    assert len(tokens) == 2 and len(set(tokens)) == 1
+    assert vault.resolve_token(scope, tokens[0]) == RECORD
+
+
+def test_the_record_stays_the_shown_form_after_a_genitive_that_reads_as_a_womans_name(vault, scope):
+    virtualizer = _names_virtualizer(vault, RECORD, "сухомлинова александра")
+    (record,) = _tokens(virtualizer.anonymize_structured(scope, f"График: {RECORD}"))
+    virtualizer.anonymize_text(scope, "найди сухомлинова александра")
+    assert vault.resolve_token(scope, record) == RECORD
+
+
+def test_the_known_value_pass_catches_each_form_with_the_detector_off(vault, scope):
+    forms = [TYPED, "сухомлинову александру", RECORD]
+    virtualizer = _names_virtualizer(vault, *forms)
+    (token,) = {tok for form in forms for tok in _tokens(virtualizer.anonymize_text(scope, f"про {form}"))}
+    plain = PIIVirtualizer(vault, excluded_categories=[])
+    for form in forms:
+        assert plain.anonymize_text(scope, f"ещё раз {form}") == f"ещё раз {token}"
+    assert {v.raw_value for v in vault.known_values(scope).values} == set(forms)
+
+
+def test_another_vault_on_the_same_session_sees_a_form_the_first_added(tmp_path, key):
+    first = PIIVaultStore(db_path=tmp_path / "shared.db", encryption_key=key)
+    second = PIIVaultStore(db_path=tmp_path / "shared.db", encryption_key=key)
+    try:
+        first.open_session("chat:shared")
+        virtualizer = _names_virtualizer(first, RECORD, TYPED)
+        virtualizer.anonymize_text("chat:shared", f"с {TYPED}")
+        assert {v.raw_value for v in second.known_values("chat:shared").values} == {TYPED}
+        virtualizer.anonymize_structured("chat:shared", f"График: {RECORD}")
+        assert {v.raw_value for v in second.known_values("chat:shared").values} == {TYPED, RECORD}
+        (token,) = _tokens(PIIVirtualizer(second, excluded_categories=[]).anonymize_text("chat:shared", f"ещё {TYPED}"))
+        assert second.resolve_token("chat:shared", token) == RECORD
+    finally:
+        first.close()
+        second.close()
+
+
+def test_two_forms_of_one_person_do_not_make_a_shorthand_ambiguous(vault, scope):
+    virtualizer = _names_virtualizer(vault, RECORD, TYPED)
+    (token,) = set(_tokens(virtualizer.anonymize_text(scope, f"{TYPED} и {RECORD}")))
+    short = token.split(":", 1)[1]
+    assert virtualizer.rehydrate_text(scope, f"Кто: {short}") == f"Кто: {RECORD}"
+
+
+# ----------------------------------------------------------------------
+# One finding, one person: a name never spans a cell or a list
+# ----------------------------------------------------------------------
+
+def _names_in(vault, scope):
+    return [v.raw_value for v in vault.known_values(scope).values if v.pii_type == "[PERSON_NAME]"]
+
+
+def test_first_name_and_surname_in_separate_cells_are_two_tokens(vault, scope):
+    row = "| Зиновий | Кукушкин | 4 |"
+    virtualizer = _names_virtualizer(vault, "Зиновий | Кукушкин")
+    out = virtualizer.anonymize_structured(scope, row)
+    assert len(set(_tokens(out))) == 2
+    assert sorted(_names_in(vault, scope)) == ["Зиновий", "Кукушкин"]
+    assert virtualizer.rehydrate_text(scope, out) == row
+
+
+@pytest.mark.parametrize("separator", ["; ", " / ", " — ", ". ", "\n"])
+def test_two_names_joined_by_a_separator_are_two_tokens(vault, scope, separator):
+    text = f"Тюлькин Марат{separator}Ширяева Агата"
+    virtualizer = _names_virtualizer(vault, text)
+    out = virtualizer.anonymize_text(scope, f"Дежурят: {text}")
+    assert len(set(_tokens(out))) == 2
+    assert sorted(_names_in(vault, scope)) == ["Тюлькин Марат", "Ширяева Агата"]
+    assert virtualizer.rehydrate_text(scope, out) == f"Дежурят: {text}"
+
+
+@pytest.mark.parametrize(("listed", "expected"), [
+    ("Полозов, Рябинин, Сазонов", ["Полозов", "Рябинин", "Сазонов"]),
+    ("Агния, Милана", ["Агния", "Милана"]),
+    ("Полозов Игнат, Рябинин Савва", ["Полозов Игнат", "Рябинин Савва"]),
+    ("Островский, Игнат Ефимович", ["Островский, Игнат Ефимович"]),
+    ("Островский, Игнат", ["Островский, Игнат"]),
+    ("Островский  Игнат", ["Островский  Игнат"]),
+    ("И. Е. Островский", ["И. Е. Островский"]),
+    ("Островский И.Е.", ["Островский И.Е."]),
+    ("Smith, John | Mary Jones", ["Smith, John", "Mary Jones"]),
+])
+def test_a_finding_is_cut_where_it_cannot_be_one_name(vault, scope, listed, expected):
+    virtualizer = _names_virtualizer(vault, listed)
+    out = virtualizer.anonymize_text(scope, f"Список: {listed}.")
+    assert sorted(_names_in(vault, scope)) == sorted(expected)
+    assert virtualizer.rehydrate_text(scope, out) == f"Список: {listed}."
+
+
+# ----------------------------------------------------------------------
+# Known limits, written as tests so a later change shows up
+# ----------------------------------------------------------------------
+
+def test_a_known_first_name_followed_by_the_full_name_is_not_cut(vault, scope):
+    # Was a known limit: the one-word value cut the full name before the detector saw it.
+    virtualizer = _names_virtualizer(vault, "Зиновий", "Кукушкин", "Зиновий Кукушкин")
+    virtualizer.anonymize_text(scope, "Зиновий придёт?")
+    out = virtualizer.anonymize_text(scope, "Да, Зиновий Кукушкин придёт")
+    assert len(_tokens(out)) == 1 and "Кукушкин" not in out
+
+
+@pytest.mark.xfail(strict=True, reason="Known limit: a detector span that overlaps an existing token is "
+                                       "dropped whole, so the rest of that span is not masked by it.")
+def test_limit_a_finding_next_to_an_existing_token(vault, scope):
+    first = vault.get_or_create_token(scope, "[PERSON_NAME]", "Зиновий")
+
+    class Overlapping:
+        def detect(self, text):
+            start = text.index(first)
+            return [SimpleNamespace(detector="fake", start=start, end=text.index("Кукушкин") + 8,
+                                    placeholder="[PERSON_NAME]", lemma="")]
+
+    virtualizer = PIIVirtualizer(vault, second_pass_detector=Overlapping(), excluded_categories=[])
+    assert "Кукушкин" not in virtualizer.anonymize_text(scope, "Зиновий Кукушкин придёт")
+
+
+@pytest.mark.xfail(strict=True, reason="Known limit (decision 1): a genitive that reads as a woman's "
+                                       "nominative gets its own token; a lookup in directory mode still finds him.")
+def test_limit_a_genitive_that_reads_as_a_womans_nominative():
+    from traciora_pii import same_name
+
+    assert same_name("Александр Иванов", "Александра Иванова")
+
+
+@pytest.mark.xfail(strict=True, reason="Known limit: a woman whose surname is a masculine ordinary noun can "
+                                       "merge with a man of that surname named in the genitive.")
+def test_limit_an_ordinary_noun_surname_woman_and_a_mans_genitive():
+    from traciora_pii import same_name
+
+    assert not same_name("Мельник Александра", "Мельника Александра")
+
+
+# ----------------------------------------------------------------------
+# Scale
+# ----------------------------------------------------------------------
+
+def test_a_thousand_new_names_in_one_tool_result_stay_fast(vault, scope):
+    import time
+
+    surnames = ["Полозов", "Рябинин", "Сазонов", "Кукушкин", "Тюлькин", "Бортников", "Журавлёв", "Лаптев",
+                "Кожемякин", "Карасёв", "Гусятников", "Островский", "Соболев", "Пестряков", "Тюльпанов",
+                "Колокольцев", "Дерюгин", "Лазарев", "Кондратьев", "Мухаметзянов", "Сыромятников", "Ширяев",
+                "Шелудяков", "Брыкалов", "Зюзюкин", "Самойлов", "Ветлугин", "Чаусов", "Ермолин", "Голубев",
+                "Щеглов", "Дроздов", "Сорокин", "Грачёв", "Снегирёв", "Чижов", "Воронцов", "Филинов",
+                "Кречетов", "Соколов"]
+    firsts = ["Глеб", "Остап", "Елисей", "Савелий", "Тимофей", "Ренат", "Игнат", "Марат", "Лев", "Зиновий",
+              "Артемий", "Пётр", "Фома", "Яков", "Демид", "Мирон", "Прохор", "Ефим", "Тарас", "Влас",
+              "Кузьма", "Ипполит", "Аким", "Герман", "Родион"]
+    names = [f"{s} {f}" for s in surnames for f in firsts]
+    assert len(names) == 1000
+    text = "\n".join(f"{i}. {name}" for i, name in enumerate(names))
+    virtualizer = _names_virtualizer(vault, *names)
+    started = time.perf_counter()
+    out = virtualizer.anonymize_structured(scope, text)
+    elapsed = time.perf_counter() - started
+    assert len(set(_tokens(out))) == 1000
+    assert elapsed < 60, elapsed
+
+
+# ----------------------------------------------------------------------
+# One phone, one token: each format is kept as a form
+# ----------------------------------------------------------------------
+
+class _Phones:
+    def __init__(self, *numbers):
+        self.numbers = numbers
+
+    def detect(self, text):
+        return [SimpleNamespace(detector="fake", start=text.index(n), end=text.index(n) + len(n),
+                                placeholder="[PHONE]", lemma=n) for n in self.numbers if n in text]
+
+
+def test_a_phone_format_the_regex_misses_is_caught_with_the_detector_off_once_seen(vault, scope):
+    record, bare = "+7 (912) 555-01-47", "9125550147"
+    (token,) = _tokens(PIIVirtualizer(vault, excluded_categories=[]).anonymize_text(scope, f"Тел.: {record}"))
+    seen = PIIVirtualizer(vault, second_pass_detector=_Phones(bare), excluded_categories=[])
+    assert _tokens(seen.anonymize_text(scope, f"звонил с {bare}")) == [token]
+    plain = PIIVirtualizer(vault, excluded_categories=[])
+    assert plain.anonymize_text(scope, f"ещё раз {bare}") == f"ещё раз {token}"
+    assert vault.resolve_token(scope, token) == record
+
+
+def test_the_leak_guard_knows_every_format_of_a_phone(vault, scope):
+    from traciora_pii import PIILeakError
+    from traciora_pii.config import load_config
+
+    record, other = "+7 (912) 555-01-47", "8 912 555-01-47"
+    virtualizer = PIIVirtualizer(vault, excluded_categories=[])
+    assert len(set(_tokens(virtualizer.anonymize_text(scope, f"{record}; потом {other}")))) == 1
+    config = load_config()
+    config = config.model_copy(update={"detector": config.detector.model_copy(update={"leak_guard_enabled": True})})
+    for number in (record, other):  # one of the two is the token's shown form, the other a kept form
+        with pytest.raises(PIILeakError):
+            assert_model_safe(f"перезвони на {number}", scope, vault, config=config)

@@ -50,23 +50,205 @@ Every call takes a `session_scope_key`, usually one per conversation.
   can refer to "the same customer" across turns. Before hashing, whitespace,
   dashes and parentheses are removed and the value is lowercased, so
   `+49 30 1234 5678` and `+49-30-1234-5678` share one token.
-- Russian names are keyed by their dictionary form, so inflected forms of one
-  name share a token. The first surface form seen is what rehydration returns.
+- A full name of two or more words gets one token in any form: another
+  grammatical case, word order, letter case, ё written as е, a stress mark,
+  initials with or without a space, or a patronymic on one side only. See
+  [How a name's identity is decided](#how-a-names-identity-is-decided).
+- A Russian phone number gets one token in any format: `8 912 345-67-89` and
+  `+7 (912) 345-67-89` share one, and `9123456789` joins them when a detector
+  marks it (the regex layer does not). The token shows the first format seen;
+  every other format is kept as a form of it, for the known-value pass and the
+  leak guard.
 - The same value gets a different token in a different session.
 - A value the session already holds is found without a detector when it is
   written with the same characters, in any case for values with a digit or an
-  `@` and in the stored case for names, with any whitespace, dashes or
-  parentheses between them. It is not replaced inside a longer word or
-  number. Values shorter than four characters, or than six digits for a bare
-  number, are left to the detectors.
+  `@` and for full names of two or more words, and in the stored case for a
+  one-word name, with any whitespace, dashes or parentheses between them. It is
+  not replaced inside a longer word or number. Values shorter than four
+  characters, or than six digits for a bare number, are left to the detectors.
+  A known full name in another case form is found too, when written all in
+  lowercase or all in capitals: see
+  [The known-value pass and names](#the-known-value-pass-and-names).
 - `vault.close_session(key)` stops resolution. Rows stay for audit but no
   longer resolve.
 - `vault.cleanup_expired(ttl_hours=24)` expires sessions idle longer than the TTL.
 
 The vault stores, per token: category, encrypted value, a short audit preview
 (first three and last two characters), first/last seen times and the source.
+Every other form a token was given (a name's case forms and letter cases, a
+phone's other formats) is kept, encrypted, in a second table.
+
 Use `":memory:"` for a throwaway vault or a file path for a persistent one.
 Keep the Fernet key stable to read a persistent vault across restarts.
+
+## How a name's identity is decided
+
+`same_name(a, b)` and `name_forms(text)` are exported; the virtualizer uses
+them for every `[PERSON_NAME]` finding, whatever detector found it.
+
+- **Word forms.** Each word becomes a set: the word itself, case-folded with ё
+  read as е, plus every nominative it can be the case form of (pymorphy3's
+  singular noun and adjective readings, inflected to the nominative keeping
+  their gender). «Мельника» gives «мельник»; «Ивановой» gives «иванова». A
+  plural reading is never turned into a singular. A word pymorphy3 has no
+  singular reading for (a rare surname it reads as a plural, a Latin word)
+  stands for itself and counts as a nominative.
+- **Matching.** Two names are one person when every word of one pairs with a
+  distinct word of the other whose sets meet, in any order. A patronymic on one
+  side only is set aside while both names keep two words.
+- **A nominative stands for itself.** A name whose every word can be a
+  nominative is compared by its own words only. So «Александра Иванова» and
+  «Александр Иванов» are two people, and «Александром Ивановым» joins him,
+  never her.
+- **A lone word stays alone.** A surname, first name or initials alone never
+  joins a full name; the same lone word in another case or letter case is one
+  token. Nor does a known lone word cut a full name met later: next to a
+  capitalised word it waits until the detector has read the text, so
+  «Кондратьев Елисей Фомич» gets one token of its own after «Кондратьев» was
+  typed alone, and the lone word is still replaced if the detector finds
+  nothing there. The tool the mention is handed to resolves it against the whole list:
+  `same_name(typed, listed, partial=True)` is that directory mode, where the
+  typed name may have fewer words (Russian only; other scripts answer False).
+- **Order of lookup.** First the exact key (the folded words, sorted); then the
+  session's known names. A name joins a token only when it matches every
+  plain-nominative form the token holds (its record), or every form when it
+  holds none: forms only grow, and one shared form must never chain two
+  people. One candidate: its token. Several: the only one holding a record, if
+  exactly one does; otherwise a new token. None: a new token.
+- **One text or one tool result is decided together.** A known token that two
+  different people in the same text both fit is contested and neither joins
+  it: a typed «Ивану Сидорову» stays its own token when a list then shows two
+  namesakes, in either order. In a structured tool result the names the
+  detector finds in all its fields, records included, are decided together,
+  and their order changes nothing. Each field is still read in turn: a name
+  found in an earlier field reaches a later field's detector as a stand-in
+  token, so a detector that joins adjacent names reads what it read when each
+  field was decided before the next. A token holding no record is also left
+  alone when another token's record fits it. Records are decided before other
+  forms.
+- **The token shows the record's form.** When a name typed in another case
+  joins a token and later the plain nominative is seen (usually in a tool
+  result), the token shows the nominative from then on. Only forms that were
+  typed or read are stored; nothing is generated. Every form is still caught
+  by the known-value pass.
+- **One finding, one person.** A name finding is cut at any gap between words
+  that is not plain spaces, a hyphen inside a word or the dot of an initial: a
+  table cell, `;`, `/`, a dash, a sentence end, a line break. A comma stays only
+  in «Surname, Given names». A Latin name is cut at `|`, `;`, tab and line
+  breaks and keeps its comma («Smith, John»).
+- **Without pymorphy3** names match by letter case, ё and word order only, and
+  a warning is logged once.
+
+### The known-value pass and names
+
+The detector misses names written all in lowercase or all in capitals. A
+person the session already holds is caught there without it:
+
+1. **Any letter case, the stored words.** A stored name of two or more words
+   matches in any letter case, in its stored word order, its words joined by
+   plain spaces only (a hyphen only where the stored name has one): a name
+   never spans a tab, a line or a table cell. A one-word name keeps its exact
+   case, so a lowercase common word that is also a first name never becomes a
+   person. This rule is for every script.
+2. **Other case forms, Russian only.** A window of exactly as many adjacent
+   Cyrillic words as a known record (one fewer when the record has a
+   patronymic and the window has none), joined by plain spaces, is a
+   candidate when:
+   - not every word is capitalised (that text is the detector's);
+   - it is not glued to an address or a longer token: no `. - + @ /` with a
+     word character beyond it on either side, as the known-value matcher's
+     own boundaries;
+   - it does not overlap a token, a site name, or a regex finding (an email,
+     a URL, a phone number);
+   - at least one of its words has no ordinary, non-name reading in
+     pymorphy3. A possessive-adjective or a town reading of a word that also
+     reads as a surname is not an ordinary reading: «ильину», «иванову» and
+     «михайлова» count as surnames, while «лев толстой», «белая роза» and
+     «льву толстому» stay text.
+
+   Then: a window that fits exactly one record under the rules above is that
+   person, and the matched text is kept as a form of the token. A window that
+   fits two or more records, or whose words fit a record the plain-nominative
+   rule refuses («александра иванова» with only Александр Иванов known,
+   «петра фёдорова», «анне шевченко»), is a person all the same and gets a
+   token of its own, never the record's. Every form the same set of records
+   contests shares that one token («ивану сидорову», «ивана сидорова»,
+   «иваном сидоровым» with two namesakes known), which restores in the first
+   form typed. It never counts as a record, even when its text reads as a
+   nominative («роман волкова»), so the real person's later forms still find
+   him; and a record never joins it, by its forms or by its exact words, so
+   «Александра Иванова» arriving after «найди александра иванова» gets a
+   token of its own. A window that fits no record is left alone. Only words whose first three letters match a case form of a known
+   record word are parsed. Without pymorphy3 this rule is off.
+
+Rule 2 runs before rule 1, longest window first, so a stored two-word form
+(«полозову ивану», a token of its own because two namesakes fit it) never
+takes the front of a longer name («полозову ивану ренатовичу») and leaves the
+rest as text. A form already stored keeps its token in any letter case.
+
+A speculative pass over a structured tool result (the detector's batch path)
+writes nothing: it only replaces windows of one known person. Rule 2 itself
+decides a lowercase window field by field, as each field is read, before the
+result's detected names and records are decided: a lowercase mention and a
+new namesake's record in the same tool result are not decided together.
+
+False alarms these rules make:
+
+- a lowercase street, shop or brand named after someone on the list («улица
+  веры лебедевой» when Вера Лебедева is staff) is masked as that person;
+- a lowercase phrase of ordinary words equal to a record's own words («белая
+  роза» when Роза Белая is staff, «орлов лев» when Орлов Лев is) is masked by
+  rule 1;
+- a first-name form next to a surname form of a known person in ordinary
+  prose is masked as that person and restores in the record's form («слава
+  морозову и всем» with Слава Морозов known, «ехали в павлов павла не было»
+  with Павел Павлов known);
+- such a pair that a known person's words fit but the plain-nominative rule
+  refuses gets a token of its own: «роман ильина», «роман волкова», «марка
+  зайцева», «лева зайцева».
+
+The evaluation measures them against a full staff list: ordinary prose, and
+lines that put a staff member's first-name and surname forms side by side.
+
+### Known limits
+
+- A man's genitive that reads as a woman's nominative («смены Александра
+  Иванова»; also Евгения, Валентина, Пётр/Петра, Роман/Романа, Артём/Артёма,
+  Даниил/Даниила) is never his token. It carries the woman's token when
+  Александра Иванова is known; it gets a token of its own when only he is
+  known and the detector marks it; written in lowercase with the detector
+  off, it gets a token of its own too. A directory lookup still finds him.
+  When the detector marked it, it cannot be told from a woman of that name and
+  is kept as one: his later dative, which is also her accusative («роману
+  волкову»), then gets one token of its own in any letter case; his other
+  forms («романом волковым») stay his. In lowercase with the detector off it
+  splits nothing.
+- A mention typed before the person's record was known, in a form that
+  another known person's rules refuse («найди александра иванова» with only
+  Александр Иванов known), keeps a token of its own and is not joined to the
+  record that arrives later: it may have meant him. The record that arrives
+  («Александра Иванова») gets a token of its own, and her later forms find it.
+- A form stored for one person before a second person it fits became known
+  keeps the first person's token: «иванову александру» typed while only he is
+  known stays his after Александра Иванова appears.
+- A man's dative equals a woman's accusative («Иванову Александру»): an
+  ambiguous dative goes to the only record that fits, which may be the woman,
+  and gets a token of its own when both are known.
+- A typed name followed by namesake A in one tool result and namesake B in a
+  later one stays A's: each result is decided on its own.
+- A dative first name that reads as a nominative, with an undeclinable surname
+  («Анне Шевченко», «Анне Ким», «Анне Дурново»), gets its own token.
+- A woman whose surname is a masculine noun («Мельник Александра») can merge
+  with a man of that surname in the genitive.
+- With the detector off, a name whose every word also reads as an ordinary
+  word in that form stays text («беловой розе» for Белова Роза: «беловой» is
+  also an adjective). A genitive that pymorphy3 also reads as a woman's
+  nominative («зайцева марка» for Зайцев Марк) gets a token of its own.
+- Two names side by side with only a space between, found by a detector as one
+  span, stay one token.
+- Any number tokenized before this version keeps the token it had; a number
+  typed in two formats before it keeps its two tokens.
+- Short names (Саша), Latin for Cyrillic and typos are not attempted.
 
 ## Token format
 

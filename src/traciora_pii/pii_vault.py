@@ -67,7 +67,26 @@ CREATE TABLE IF NOT EXISTS token_map (
     UNIQUE (session_scope_key, pii_type, normalized_hash),
     FOREIGN KEY (session_scope_key) REFERENCES session_context(session_scope_key)
 );
+
+-- Every other form a token was given (a name typed in another case or order).
+-- token_map holds the form the token shows; the known-value pass reads both.
+CREATE TABLE IF NOT EXISTS token_form (
+    session_scope_key TEXT NOT NULL,
+    ref_token         TEXT NOT NULL,
+    form_hash         TEXT NOT NULL,
+    value_ciphertext  BLOB NOT NULL,
+    first_seen_at     TEXT NOT NULL,
+    UNIQUE (session_scope_key, ref_token, form_hash),
+    FOREIGN KEY (session_scope_key, ref_token) REFERENCES token_map(session_scope_key, ref_token)
+);
 """
+
+
+# A person's token of its own made by the known-value pass for a window several
+# known people fit, or one the plain-nominative rule refuses. It is never a
+# record, so the source stays on it whatever later sightings say.
+FRESH_NAME_SOURCE = "anonymize-known-fresh"
+_KEEP_FRESH_SOURCE = "CASE WHEN source = ? THEN source ELSE ? END"
 
 
 def _now_iso() -> str:
@@ -96,6 +115,42 @@ def _normalize_value(raw_value: str) -> str:
     return _SEPARATORS_RE.sub("", raw_value.strip()).lower()
 
 
+_PHONE_SHAPE_RE = re.compile(r"\+?[\d\s().\-]+")
+
+
+def _phone_digits_key(raw_value: str) -> str | None:
+    """A Russian number's identity: its 11 digits starting with 7, whatever the format.
+
+    «8 912 345-67-89», «+7 (912) 345-67-89» and «9123456789» share one key. Only
+    a value of digits, spaces and ``+ ( ) - .`` qualifies; a leading 8 reads as 7
+    only without a ``+`` (+81 and +82 are other countries). Anything else, a
+    number with an extension or two numbers in one finding, has no digit key.
+    """
+    value = raw_value.strip()
+    if not _PHONE_SHAPE_RE.fullmatch(value):
+        return None
+    digits = re.sub(r"\D", "", value)
+    if value.startswith("+"):
+        return digits if len(digits) == 11 and digits[0] == "7" else None
+    if len(digits) == 11 and digits[0] in "78":
+        return "7" + digits[1:]
+    if len(digits) == 10:
+        return "7" + digits
+    return None
+
+
+class _SessionAnchor:
+    """Stands for one cached run of a session's known values.
+
+    The vault keeps the same anchor while it only appends rows to a session's
+    cache, and makes a new one when it reloads or drops the session. A caller
+    keys data that grows with the session (the virtualizer's name index) on it
+    weakly, so the data dies with the cache entry.
+    """
+
+    __slots__ = ("__weakref__",)
+
+
 class KnownValue(NamedTuple):
     """One value a session has tokenized: its token, placeholder and raw value."""
 
@@ -113,11 +168,12 @@ class KnownValues:
     weakly: it is dropped with the vault's cache entry.
     """
 
-    version: tuple[int, int]
+    version: tuple[int, ...]
     values: tuple[KnownValue, ...]
+    anchor: _SessionAnchor | None = None
 
 
-_NO_KNOWN_VALUES = KnownValues((0, 0), ())
+_NO_KNOWN_VALUES = KnownValues((0, 0, 0, 0), ())
 
 
 class PIIVaultStore:
@@ -261,10 +317,10 @@ class PIIVaultStore:
         ``raw_value`` is what gets stored in the encrypted ciphertext — i.e.
         what a later ``resolve_token`` returns. ``normalization_key``, when
         provided, is what derives ``normalized_hash``. This split matters for
-        detectors that emit a canonical lemma distinct from the surface span:
-        e.g. Russian names inflect across grammatical cases on the surface
-        but pymorphy3 normalizes them to a single nominative lemma, so the
-        lemma is the correct identity key for cross-turn collapse. When
+        detectors that emit a canonical form distinct from the surface span,
+        such as an address lemma; the virtualizer keys a person's name on its
+        folded words and matches other forms with ``same_name``. A ``[PHONE]``
+        is keyed on its digits first (see ``_phone_digits_key``). When
         ``normalization_key`` is ``None`` or empty the hash falls back to
         ``raw_value`` — preserving the original surface-based behavior for
         regex-layer findings whose surface is already stable across turns.
@@ -276,27 +332,40 @@ class PIIVaultStore:
         """
         prefix = _PLACEHOLDER_TO_PREFIX.get(pii_type, pii_type.strip("[]").lower())
         key_seed = normalization_key.strip() if normalization_key else ""
-        normalized = _normalize_value(key_seed or raw_value)
-        norm_hash = hashlib.sha256(
-            f"{session_scope_key}:{normalized}".encode()
-        ).hexdigest()[:16]
+        norm_hash = self._key_hash(session_scope_key, key_seed or raw_value)
+        # A phone is one token in any format. A token made before the digit key
+        # existed is found by today's key, so an open conversation keeps it.
+        hashes = [norm_hash]
+        if pii_type == "[PHONE]":
+            digits = _phone_digits_key(raw_value)
+            if digits is not None:
+                norm_hash = self._key_hash(session_scope_key, digits)
+                hashes.insert(0, norm_hash)
 
         now = _now_iso()
 
         with self._lock:
             # Check existing
-            row = self._conn.execute(
-                "SELECT ref_token FROM token_map "
-                "WHERE session_scope_key = ? AND pii_type = ? AND normalized_hash = ?",
-                (session_scope_key, pii_type, norm_hash),
-            ).fetchone()
+            row = None
+            for candidate in hashes:
+                row = self._conn.execute(
+                    "SELECT ref_token FROM token_map "
+                    "WHERE session_scope_key = ? AND pii_type = ? AND normalized_hash = ?",
+                    (session_scope_key, pii_type, candidate),
+                ).fetchone()
+                if row is not None:
+                    break
 
             if row is not None:
                 ref_token = row[0]
+                if pii_type == "[PHONE]":
+                    # Another format of a known number is kept as a form, so the
+                    # known-value pass and the leak guard know it next time.
+                    self._keep_other_format(session_scope_key, ref_token, raw_value, now)
                 self._conn.execute(
-                    "UPDATE token_map SET last_seen_at = ?, source = ? "
-                    "WHERE session_scope_key = ? AND ref_token = ?",
-                    (now, source, session_scope_key, ref_token),
+                    "UPDATE token_map SET last_seen_at = ?, source = " + _KEEP_FRESH_SOURCE +
+                    " WHERE session_scope_key = ? AND ref_token = ?",
+                    (now, FRESH_NAME_SOURCE, source, session_scope_key, ref_token),
                 )
                 self._conn.execute(
                     "UPDATE session_context SET last_accessed_at = ? "
@@ -332,6 +401,95 @@ class PIIVaultStore:
                 pii_type, preview, ref_token,
             )
             return ref_token
+
+    @staticmethod
+    def _key_hash(session_scope_key: str, key_seed: str) -> str:
+        return hashlib.sha256(f"{session_scope_key}:{_normalize_value(key_seed)}".encode()).hexdigest()[:16]
+
+    def token_source(self, session_scope_key: str, ref_token: str) -> str | None:
+        """The source a token was last seen from; :data:`FRESH_NAME_SOURCE` stays once set."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT source FROM token_map WHERE session_scope_key = ? AND ref_token = ?",
+                (session_scope_key, ref_token),
+            ).fetchone()
+        return row[0] if row is not None else None
+
+    def find_token(self, session_scope_key: str, pii_type: str, normalization_key: str) -> str | None:
+        """The token stored under *normalization_key*, or None; nothing is created."""
+        norm_hash = self._key_hash(session_scope_key, normalization_key.strip())
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT ref_token FROM token_map "
+                "WHERE session_scope_key = ? AND pii_type = ? AND normalized_hash = ?",
+                (session_scope_key, pii_type, norm_hash),
+            ).fetchone()
+        return row[0] if row is not None else None
+
+    def add_form(self, session_scope_key: str, ref_token: str, raw_value: str, *,
+                 show: bool = False, source: str = "anonymize") -> None:
+        """Record another form of an existing token's value; with *show*, the token shows it.
+
+        Every form stays: ``known_values`` returns each one under the token, so
+        the known-value pass catches any form already seen. ``resolve_token``
+        returns the shown form. When the shown form changes, the one it replaces
+        is kept as a form too.
+        """
+        now = _now_iso()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value_ciphertext FROM token_map WHERE session_scope_key = ? AND ref_token = ?",
+                (session_scope_key, ref_token),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"no token {ref_token} in this session")
+            forms = [raw_value]
+            if show:
+                try:
+                    forms.insert(0, self._fernet.decrypt(row[0]).decode("utf-8"))
+                except InvalidToken:
+                    logger.warning("PII vault decryption failed for ref=%s", ref_token)
+            for form in forms:
+                self._insert_form(session_scope_key, ref_token, form, now)
+            update = "UPDATE token_map SET last_seen_at = ?, source = " + _KEEP_FRESH_SOURCE
+            params: list = [now, FRESH_NAME_SOURCE, source]
+            if show:
+                update += ", value_ciphertext = ?, value_preview = ?"
+                params += [self._fernet.encrypt(raw_value.encode("utf-8")), _make_preview(raw_value, "")]
+            self._conn.execute(update + " WHERE session_scope_key = ? AND ref_token = ?",
+                               (*params, session_scope_key, ref_token))
+            self._conn.execute(
+                "UPDATE session_context SET last_accessed_at = ? "
+                "WHERE session_scope_key = ? AND status = 'active'",
+                (now, session_scope_key),
+            )
+            self._commit()
+            # The shown value changed in place, but the cache stays right: both the
+            # old and the new value are rows of token_form, so this session's
+            # known values are the same strings either way.
+
+    def _keep_other_format(self, session_scope_key: str, ref_token: str, raw_value: str, now: str) -> None:
+        shown = self._conn.execute(
+            "SELECT value_ciphertext FROM token_map WHERE session_scope_key = ? AND ref_token = ?",
+            (session_scope_key, ref_token),
+        ).fetchone()
+        try:
+            if shown is not None and self._fernet.decrypt(shown[0]).decode("utf-8") == raw_value:
+                return
+        except InvalidToken:
+            logger.warning("PII vault decryption failed for ref=%s", ref_token)
+        self._insert_form(session_scope_key, ref_token, raw_value, now)
+
+    def _insert_form(self, session_scope_key: str, ref_token: str, form: str, now: str) -> None:
+        """Keep *form* under *ref_token*, once. Hashed as written: «ИВАНОВ ИВАН» and
+        «иванов иван» are two forms, each caught as written by the known-value pass."""
+        form_hash = hashlib.sha256(f"{session_scope_key}:{ref_token}\0{form}".encode()).hexdigest()[:16]
+        self._conn.execute(
+            "INSERT OR IGNORE INTO token_form "
+            "(session_scope_key, ref_token, form_hash, value_ciphertext, first_seen_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (session_scope_key, ref_token, form_hash, self._fernet.encrypt(form.encode("utf-8")), now),
+        )
 
     def resolve_token(self, session_scope_key: str, ref_token: str) -> str | None:
         """Resolve a ref token to its raw value. Returns None if not found or session inactive."""
@@ -396,44 +554,56 @@ class PIIVaultStore:
     def known_values(self, session_scope_key: str) -> KnownValues:
         """Return every value an active session has tokenized, oldest first.
 
-        The decrypted values are cached per session. Each call costs one
-        indexed query on the session's rows; only rows added since the last
-        call are decrypted. A closed or expired session has no known values.
+        Every form a token was given is a value under that token. The decrypted
+        values are cached per session. Each call costs one indexed query on the
+        session's rows; only rows added since the last call are decrypted. A
+        closed or expired session has no known values.
         """
         with self._lock:
             row = self._conn.execute(
-                "SELECT sc.status, COUNT(tm.ref_token), COALESCE(MAX(tm.rowid), 0) "
-                "FROM session_context sc "
-                "LEFT JOIN token_map tm ON tm.session_scope_key = sc.session_scope_key "
-                "WHERE sc.session_scope_key = ?",
+                "SELECT sc.status, "
+                "(SELECT COUNT(*) FROM token_map WHERE session_scope_key = sc.session_scope_key), "
+                "(SELECT COALESCE(MAX(rowid), 0) FROM token_map WHERE session_scope_key = sc.session_scope_key), "
+                "(SELECT COUNT(*) FROM token_form WHERE session_scope_key = sc.session_scope_key), "
+                "(SELECT COALESCE(MAX(rowid), 0) FROM token_form WHERE session_scope_key = sc.session_scope_key) "
+                "FROM session_context sc WHERE sc.session_scope_key = ?",
                 (session_scope_key,),
             ).fetchone()
-            status, count, max_rowid = row if row is not None else (None, 0, 0)
+            status, count, max_rowid, form_count, max_form = row if row is not None else (None, 0, 0, 0, 0)
             if status != "active" or not count:
                 self._known.pop(session_scope_key, None)
                 return _NO_KNOWN_VALUES
-            version = (count, max_rowid)
+            version = (count, max_rowid, form_count, max_form)
             cached = self._known.get(session_scope_key)
             if cached is not None and cached.version == version:
                 self._known.move_to_end(session_scope_key)
                 return cached
 
             # Rows are only ever added, so new rows sit above the cached max
-            # rowid. Anything else (a rollback, an outside delete) reloads.
-            query = (
+            # rowids. Anything else (a rollback, an outside delete) reloads.
+            tokens_query = (
                 "SELECT ref_token, pii_type, value_ciphertext FROM token_map "
                 "WHERE session_scope_key = ? AND rowid > ? ORDER BY rowid"
             )
+            forms_query = (
+                "SELECT f.ref_token, t.pii_type, f.value_ciphertext FROM token_form f "
+                "JOIN token_map t ON t.session_scope_key = f.session_scope_key AND t.ref_token = f.ref_token "
+                "WHERE f.session_scope_key = ? AND f.rowid > ? ORDER BY f.rowid"
+            )
             values: list[KnownValue] = []
             rows = None
-            if cached is not None and cached.version[1] < max_rowid:
-                rows = self._conn.execute(query, (session_scope_key, cached.version[1])).fetchall()
-                if cached.version[0] + len(rows) == count:
+            anchor = None
+            if cached is not None and cached.version[1] <= max_rowid and cached.version[3] <= max_form:
+                new_tokens = self._conn.execute(tokens_query, (session_scope_key, cached.version[1])).fetchall()
+                new_forms = self._conn.execute(forms_query, (session_scope_key, cached.version[3])).fetchall()
+                if (cached.version[0] + len(new_tokens) == count
+                        and cached.version[2] + len(new_forms) == form_count):
                     values = list(cached.values)
-                else:
-                    rows = None
+                    rows = new_tokens + new_forms
+                    anchor = cached.anchor
             if rows is None:
-                rows = self._conn.execute(query, (session_scope_key, 0)).fetchall()
+                rows = (self._conn.execute(tokens_query, (session_scope_key, 0)).fetchall()
+                        + self._conn.execute(forms_query, (session_scope_key, 0)).fetchall())
             for ref_token, pii_type, ciphertext in rows:
                 try:
                     raw = self._fernet.decrypt(ciphertext).decode("utf-8")
@@ -441,7 +611,7 @@ class PIIVaultStore:
                     logger.warning("PII vault decryption failed for ref=%s", ref_token)
                     continue
                 values.append(KnownValue(ref_token, pii_type, raw))
-            known = KnownValues(version, tuple(values))
+            known = KnownValues(version, tuple(values), anchor or _SessionAnchor())
             self._known[session_scope_key] = known
             self._known.move_to_end(session_scope_key)
             while len(self._known) > self._KNOWN_CACHE_SESSIONS:
