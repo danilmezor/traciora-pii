@@ -38,6 +38,7 @@ run_experiment.py                 tool-calling driver (full framework eval)
 run_detector_ablation.py          consolidated detector ablation table driver
 run_imported_dataset_eval.py      cross-source detection generalization
                                   (ai4privacy_de / nemotron_en / wolframko_ru)
+run_trace_cases.py                the trace cases (dataset/scenarios/trace_cases.yaml), free
 measure_vault_ref_stability.py    vault ref-token cross-turn stability probe
                                   (forensic tool; not run by the reproduce scripts)
 diagnose_cross_turn_failures.py   companion diagnostic for cross-turn lemma failures
@@ -284,6 +285,17 @@ PYTHONPATH=src python -m benchmarks.pii_evaluation.run_imported_dataset_eval \
 
 PYTHONPATH=src python -m benchmarks.pii_evaluation.run_imported_dataset_eval \
     --dataset nemotron_en --target-rows 200 --raw-limit 800
+```
+
+## Trace cases
+
+`dataset/scenarios/trace_cases.yaml` holds each masking failure shape read in a tenant's production traces, with made-up values in the traces' forms. A case id carries the letter and number of the list it was built from (A personal data that reached the provider, B text that is not personal data, C tokens after they were made), and names the bucket it belongs to. Like the identity bucket, the file is outside the trilingual suite. The cases were written before their fixes: most fail on `main`, on purpose.
+
+`run_trace_cases.py` replays them through the product's profile (ru with the en and de regex policies), free: the regex cases with no second pass, the name-pass cases with the scripted stand-in and with the local encoder. It classes every value (masked, left, wrong type, split, partly, kept), checks for broken or foreign tokens and the restore, and scores model-written token forms in an answer and in a tool argument.
+
+```bash
+PII_ENCODER_CACHE_DIR=$HOME/.cache/traciora-pii/encoder PYTHONPATH=src \
+    python -m benchmarks.pii_evaluation.run_trace_cases --runs regex,scripted,encoder --output trace.md
 ```
 
 ## Vault ref-token stability
