@@ -222,6 +222,7 @@ def key_words(key: str) -> str:
 
 
 _PIPE = re.compile(r"(?<!\\)\|")
+_NO_FINDING_POSSIBLE = re.compile(r"(?![^@]*@)(?![^:]*://)\D*")
 _SEPARATOR_CELL = re.compile(r"\s*:?-+:?\s*")
 
 
@@ -322,6 +323,9 @@ def detect_pii(
             if i < 0 or cells[i][1] <= finding.start:
                 kept.append(finding)
         for start, end, name in cells:
+            # Every pattern but an email's and a URL's needs a digit.
+            if _NO_FINDING_POSSIBLE.fullmatch(text, start, end):
+                continue
             kept.extend(PIIFinding(f.detector, start + f.start, start + f.end, f.placeholder)
                         for f in _detect_keyed(text[start:end], key_words(name), active))
         kept.sort(key=lambda item: (item.start, item.end))
