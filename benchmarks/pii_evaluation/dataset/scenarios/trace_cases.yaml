@@ -1474,6 +1474,23 @@
       text: "Адрес: Лесная, 12; машина А123ВС77."
       mask: [["Лесная, 12", street_address], ["А123ВС77", plate]]
 
+- id: trace-A29-learned-street-then-person
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "review of the learned-word fix: a word learned as a street first, then as a person"
+  holds: "A one-word value the session learned as a street keeps its street token wherever it stands, when the same word was later learned as a person too"
+  seed: [["[STREET_ADDRESS]", "Роза"], ["[PERSON_NAME]", "Роза"]]
+  inputs:
+    - id: "01"
+      form: web
+      text: "Адрес: Роза."
+      mask: [["Роза", street_address]]
+    - id: "02"
+      form: web
+      text: "Склад на Тверской, адрес: Роза, 12."
+      mask: [["Роза", street_address]]
+
 - id: trace-B16-event-street-as-name
   section: B
   bucket: no_pii_control
@@ -2062,6 +2079,92 @@
       text: "Р. Петрова придёт."
       detect: ["Петрова"]
       mask: [["Петрова", person_name]]
+
+- id: trace-C2f-learned-parts-in-name-rows
+  section: C
+  bucket: identity
+  pass: regex
+  re_enacts: "review of the learned-word fix: a name both of whose words the session learned alone, in the forms lists and exports write"
+  holds: "With no name pass, a learned word of a name beside initials, after a comma, or beside the other learned word across a tab, a line, a cell, a semicolon, a dash or a bracket, is still replaced; beside an unknown word across those it stays text"
+  seed: [["[PERSON_NAME]", "Петрова"], ["[PERSON_NAME]", "Роза"]]
+  inputs:
+    - {id: "01", form: list, text: "Петрова Р.И.", mask: [["Петрова", person_name]]}
+    - {id: "02", form: list, text: "Р.И. Петрова", mask: [["Петрова", person_name]]}
+    - {id: "03", form: list, text: "Петрова Р. И.", mask: [["Петрова", person_name]]}
+    - {id: "04", form: list, text: "Петрова, Р.И.", mask: [["Петрова", person_name]]}
+    - {id: "05", form: list, text: "Мастер: Иванова А.\nКлиент: Петрова Р.И.", mask: [["Петрова", person_name]]}
+    - {id: "06", form: list, text: "ФИО: Петрова Р.И., тел. 15:00", mask: [["Петрова", person_name]]}
+    - {id: "07", form: list, text: "Петрова Р И", mask: [["Петрова", person_name]]}
+    - {id: "08", form: list, text: "Петрова, Роза — запись на 15:00", mask: [["Петрова", person_name], ["Роза", person_name]]}
+    - {id: "09", form: sql, text: "Петрова\tРоза\t15:00", mask: [["Петрова", person_name], ["Роза", person_name]]}
+    - {id: "10", form: list, text: "Роза\nПетрова", mask: [["Роза", person_name], ["Петрова", person_name]]}
+    - {id: "11", form: sql, text: "| Петрова | Роза | 15:00 |", mask: [["Петрова", person_name], ["Роза", person_name]]}
+    - {id: "12", form: sql, text: "Петрова;Роза;15:00", mask: [["Петрова", person_name], ["Роза", person_name]]}
+    - {id: "13", form: list, text: "Петрова — Роза", mask: [["Петрова", person_name], ["Роза", person_name]]}
+    - {id: "14", form: list, text: "Роза (Петрова)", mask: [["Роза", person_name], ["Петрова", person_name]]}
+    - {id: "15", form: list, text: "(Петрова Роза)", mask: [["Петрова", person_name], ["Роза", person_name]]}
+    - id: "16"
+      form: json
+      payload: {"rows": [{"last_name": "Петрова", "first_name": "Роза", "time": "15:00"}]}
+      mask: [["Петрова", person_name], ["Роза", person_name]]
+    - {id: "17", form: sql, text: "| Роза | 1500 |\n| Лилия | 1200 |", keep: ["Роза"]}
+    - {id: "18", form: web, text: "В наличии: Роза, Лилия, Пион.", keep: ["Роза"]}
+    - {id: "19", form: web, text: "Сорт — Роза; цена 1500.", keep: ["Роза"]}
+
+- id: trace-C2g-learned-parts-in-name-rows-name-pass
+  section: C
+  bucket: identity
+  pass: name
+  re_enacts: "review of the learned-word fix: the same forms with the name pass on, which reads few of them"
+  holds: "With the name pass on, two learned words of a name after a comma or beside initials are still masked, in Russian, English and German"
+  seed: [["[PERSON_NAME]", "Петрова"], ["[PERSON_NAME]", "Роза"], ["[PERSON_NAME]", "Berg"], ["[PERSON_NAME]", "Anna"],
+         ["[PERSON_NAME]", "Becker"], ["[PERSON_NAME]", "Jana"]]
+  inputs:
+    - {id: "01", form: list, text: "Петрова Р.И.", mask: [["Петрова", person_name]]}
+    - {id: "02", form: list, text: "Петрова, Роза — запись на 15:00", mask: [["Петрова", person_name], ["Роза", person_name]]}
+    - {id: "03", form: list, text: "Berg, Anna - 3 pm", mask: [["Berg", person_name], ["Anna", person_name]]}
+    - {id: "04", form: list, text: "Becker, Jana - 15 Uhr", mask: [["Becker", person_name], ["Jana", person_name]]}
+    - {id: "05", form: list, text: "Berg, A.", mask: [["Berg", person_name]]}
+    - {id: "06", form: list, text: "J. Becker", mask: [["Becker", person_name]]}
+    - id: "07"
+      form: json
+      payload: {"rows": [{"last_name": "Berg", "first_name": "Anna", "time": "15:00"}]}
+      mask: [["Berg", person_name], ["Anna", person_name]]
+
+- id: trace-C2h-surname-learned-alone
+  section: C
+  bucket: identity
+  pass: regex
+  re_enacts: "review of the learned-word fix: only the surname learned, then the full name"
+  holds: "With no name pass, a learned surname beside a Russian first name or patronymic joined by spaces, or under a name field beside another, is still replaced; the losses by design are recorded as limits"
+  seed: [["[PERSON_NAME]", "Петрова"]]
+  inputs:
+    - {id: "01", form: web, text: "Роза Петрова придёт в пять.", mask: [["Петрова", person_name]]}
+    - {id: "02", form: web, text: "Клиент: Петрова Роза Ивановна", mask: [["Петрова", person_name]]}
+    - {id: "03", form: web, text: "«Роза Петрова»", mask: [["Петрова", person_name]]}
+    - {id: "04", form: web, text: "Роза Ивановна Петрова", mask: [["Петрова", person_name]]}
+    - id: "05"
+      form: json
+      payload: {"rows": [{"last_name": "Петрова", "first_name": "Роза"}]}
+      mask: [["Петрова", person_name]]
+    - {id: "06", form: list, text: "Петрова, Роза — запись на 15:00", mask: [["Петрова", person_name]], limit: true}
+    - {id: "07", form: sql, text: "| Петрова | Роза | 15:00 |", mask: [["Петрова", person_name]], limit: true}
+    - {id: "08", form: list, text: "Роза\nПетрова", mask: [["Петрова", person_name]], limit: true}
+    - {id: "09", form: web, text: "Петрова придёт.", keep: ["Петрова"]}
+
+- id: trace-C2i-full-name-and-first-name-learned
+  section: C
+  bucket: identity
+  pass: regex
+  re_enacts: "review of the learned-word fix: the full name learned whole and its first name alone"
+  holds: "With no name pass, the learned first name beside a word of the learned full name is still replaced; the full name in its stored order is one token"
+  seed: [["[PERSON_NAME]", "Роза"], ["[PERSON_NAME]", "Роза Петрова"]]
+  inputs:
+    - {id: "01", form: web, text: "Петрова Роза придёт.", mask: [["Роза", person_name]]}
+    - {id: "02", form: web, text: "Роза Ивановна Петрова", mask: [["Роза", person_name]]}
+    - {id: "03", form: list, text: "Петрова, Роза — запись на 15:00", mask: [["Роза", person_name]]}
+    - {id: "04", form: web, text: "«Роза Петрова»", mask: [["Роза Петрова", person_name]]}
+    - {id: "05", form: web, text: "Букет «Роза» — 1 500 ₽", keep: ["Роза"]}
 
 - id: trace-C3-span-crosses-cell
   section: C

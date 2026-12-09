@@ -158,3 +158,105 @@ def test_every_other_learned_value_is_still_replaced_alone(vault, scope, placeho
     token = vault.get_or_create_token(scope, placeholder, raw)
     out = _off(vault).anonymize_text(scope, text)
     assert token in out and raw not in out
+
+
+# ----------------------------------------------------------------------
+# The review: forms lists and exports write
+# ----------------------------------------------------------------------
+
+@pytest.mark.parametrize(("text", "parts"), [
+    ("Петрова Р.И.", ["Петрова"]),
+    ("Р.И. Петрова", ["Петрова"]),
+    ("Петрова Р. И.", ["Петрова"]),
+    ("ФИО: Петрова Р.И., тел. 15:00", ["Петрова"]),
+    ("Петрова, Роза — запись на 15:00", ["Петрова", "Роза"]),
+    ("Петрова\tРоза\t15:00", ["Петрова", "Роза"]),
+    ("Роза\nПетрова", ["Роза", "Петрова"]),
+    ("| Петрова | Роза | 15:00 |", ["Петрова", "Роза"]),
+    ("Петрова;Роза;15:00", ["Петрова", "Роза"]),
+    ("Роза (Петрова)", ["Роза", "Петрова"]),
+])
+def test_learned_parts_in_name_rows_are_each_still_replaced(vault, scope, text, parts):
+    tokens = {raw: vault.get_or_create_token(scope, "[PERSON_NAME]", raw) for raw in ("Роза", "Петрова")}
+    virtualizer = _off(vault)
+    out = virtualizer.anonymize_text(scope, text)
+    for raw in parts:
+        assert tokens[raw] in out and raw not in out
+    assert virtualizer.rehydrate_text(scope, out) == text
+
+
+@pytest.mark.parametrize("text", ["| Роза | 1500 |\n| Лилия | 1200 |", "В наличии: Роза, Лилия, Пион.",
+                                  "Сорт — Роза; цена 1500.", "Роза\nЛилия"])
+def test_a_learned_word_beside_an_unknown_word_across_a_separator_stays_text(vault, scope, text):
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    assert _off(vault).anonymize_text(scope, text) == text
+
+
+@pytest.mark.parametrize(("learned", "text", "replaced"), [
+    (("Berg", "Anna"), "Berg, Anna - 3 pm", ["Berg", "Anna"]),
+    (("Becker", "Jana"), "Becker, Jana - 15 Uhr", ["Becker", "Jana"]),
+    (("Berg",), "Berg, A.", ["Berg"]),
+    (("Berg", "Anna"), "Anna-Lena Berg", ["Berg"]),
+])
+def test_latin_names_after_a_comma_or_beside_initials(vault, scope, learned, text, replaced):
+    tokens = {raw: vault.get_or_create_token(scope, "[PERSON_NAME]", raw) for raw in learned}
+    for virtualizer in (_off(vault), _on(vault)):
+        out = virtualizer.anonymize_text(scope, text)
+        assert all(tokens[raw] in out for raw in replaced), out
+
+
+def test_a_word_of_a_learned_full_name_beside_the_learned_first_name_counts(vault, scope):
+    rosa = vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза Петрова")
+    out = _off(vault).anonymize_text(scope, "Петрова Роза придёт.")
+    assert out == f"Петрова {rosa} придёт."
+
+
+@pytest.mark.parametrize("text", ["Роза Петрова придёт.", "Клиент: Петрова Роза Ивановна", "«Роза Петрова»"])
+def test_a_learned_surname_beside_a_russian_first_name_or_patronymic_is_still_replaced(vault, scope, text):
+    surname = vault.get_or_create_token(scope, "[PERSON_NAME]", "Петрова")
+    out = _off(vault).anonymize_text(scope, text)
+    assert surname in out and "Петрова" not in out
+
+
+@pytest.mark.parametrize("text", ["Тойота Камри 2020", "Букет Роза", "Звонила Роза."])
+def test_an_unknown_neighbour_that_is_no_name_leaves_the_learned_word_as_text(vault, scope, text):
+    for raw in ("Роза", "Камри"):
+        vault.get_or_create_token(scope, "[PERSON_NAME]", raw)
+    assert _off(vault).anonymize_text(scope, text) == text
+
+
+@pytest.mark.parametrize(("learned", "payload", "replaced"), [
+    (("Петрова", "Роза"), {"rows": [{"last_name": "Петрова", "first_name": "Роза", "time": "15:00"}]},
+     ["Петрова", "Роза"]),
+    (("Петрова",), {"rows": [{"last_name": "Петрова", "first_name": "Роза"}]}, ["Петрова"]),
+    (("Петрова", "Роза"), {"a": "Петрова", "b": "Роза"}, ["Петрова", "Роза"]),
+])
+def test_learned_name_words_in_sibling_fields_are_a_name(vault, scope, learned, payload, replaced):
+    tokens = {raw: vault.get_or_create_token(scope, "[PERSON_NAME]", raw) for raw in learned}
+    for virtualizer in (_off(vault), _on(vault)):
+        out = virtualizer.anonymize_structured(scope, payload)
+        text = repr(out)
+        assert all(tokens[raw] in text and f"'{raw}'" not in text for raw in replaced), out
+        assert virtualizer.rehydrate_structured(scope, out) == payload
+
+
+@pytest.mark.parametrize("payload", [{"name": "Роза", "price": 1500}, {"first_name": "Роза"},
+                                     {"items": ["Роза", "Петрова"]}])
+def test_a_lone_learned_word_in_a_field_or_a_list_stays_text(vault, scope, payload):
+    for raw in ("Роза", "Петрова"):
+        vault.get_or_create_token(scope, "[PERSON_NAME]", raw)
+    assert _off(vault).anonymize_structured(scope, payload) == payload
+
+
+def test_a_word_learned_as_a_street_first_keeps_its_street_token(vault, scope):
+    street = vault.get_or_create_token(scope, "[STREET_ADDRESS]", "Роза")
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    assert _off(vault).anonymize_text(scope, "Адрес: Роза.") == f"Адрес: {street}."
+
+
+def test_a_one_word_value_that_is_no_person_is_replaced_with_punctuation_around_it(vault, scope):
+    street = vault.get_or_create_token(scope, "[STREET_ADDRESS]", "Тверская")
+    text = "Тверская's (Тверская) Тверская. Адрес:Тверская, «Тверская»!"
+    expected = text.replace("Тверская", street)
+    assert _off(vault).anonymize_text(scope, text) == expected

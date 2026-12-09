@@ -11,7 +11,7 @@ import secrets
 import unicodedata
 import weakref
 from collections.abc import Callable, Iterable, Iterator
-from functools import partial
+from functools import lru_cache, partial
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from ._detector_common import (
@@ -233,16 +233,21 @@ class PIIVirtualizer:
     # Anonymize (raw PII → ref tokens)
     # ------------------------------------------------------------------
 
-    def _replace_known_values(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
-                              *, learn: bool = True, deferred: list | None = None) -> str:
+    def _known_matcher(self, session_scope_key: str) -> _KnownValueMatcher | None:
         known = self._vault.known_values(session_scope_key)
         if not known.values:
-            return text
+            return None
         try:
-            matcher = self._known_matchers[known]
+            return self._known_matchers[known]
         except KeyError:
-            matcher = _KnownValueMatcher.build(known.values, self._excluded_categories)
-            self._known_matchers[known] = matcher
+            matcher = self._known_matchers[known] = _KnownValueMatcher.build(known.values, self._excluded_categories)
+            return matcher
+
+    def _replace_known_values(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
+                              *, learn: bool = True, deferred: list | None = None,
+                              name_part: bool = False) -> str:
+        known = self._vault.known_values(session_scope_key)
+        matcher = self._known_matcher(session_scope_key)
         if matcher is None:
             return text
         # Case-form windows first, longest first: a stored two-word form («полозову
@@ -251,7 +256,7 @@ class PIIVirtualizer:
         text = self._replace_known_name_forms(session_scope_key, text, exempt, learn=learn)
         token_spans = [match.span() for match, _ in _protected_refs(text, lambda: known)]
         fresh = self._name_index(session_scope_key).fresh_nominatives if deferred is not None else frozenset()
-        return matcher.replace(text, _exempt_spans(text, exempt), token_spans, deferred, fresh)
+        return matcher.replace(text, _exempt_spans(text, exempt), token_spans, deferred, fresh, name_part)
 
     def _replace_known_name_forms(self, scope: str, text: str, exempt: re.Pattern | None,
                                   *, learn: bool = True) -> str:
@@ -358,7 +363,8 @@ class PIIVirtualizer:
 
     def _anonymize_many(self, scope: str, texts: list[str], exempt: re.Pattern | None,
                         predicted: dict[str, list] | None = None,
-                        keys: list[str | None] | None = None) -> list[str]:
+                        keys: list[str | None] | None = None,
+                        name_parts: list[bool] | None = None) -> list[str]:
         """Anonymize the texts of one message or tool result together.
 
         Each text goes through the known-value pass, the regex layer and the
@@ -374,8 +380,9 @@ class PIIVirtualizer:
         # that joins adjacent names then still sees him apart from her.
         provisional: dict[str, str] = {}
         staged = []
-        for text, key in zip(texts, keys or [None] * len(texts), strict=True):
-            result, spans = self._stage_text(scope, text, exempt, predicted, deferred, provisional, key)
+        name_parts = name_parts or [False] * len(texts)
+        for text, key, part in zip(texts, keys or [None] * len(texts), name_parts, strict=True):
+            result, spans = self._stage_text(scope, text, exempt, predicted, deferred, provisional, key, part)
             staged.append((result, spans))
             for start, end, placeholder, *_ in spans:
                 if placeholder == "[PERSON_NAME]" and result[start:end] not in provisional:
@@ -386,7 +393,8 @@ class PIIVirtualizer:
                 if placeholder == "[PERSON_NAME]"]
         if not any(spans for _, spans in staged):
             out = [text for text, _ in staged]
-            return [self._replace_known_values(scope, t, exempt) if t else t for t in out] if deferred else out
+            return [self._replace_known_values(scope, t, exempt, name_part=part) if t else t
+                    for t, part in zip(out, name_parts)] if deferred else out
         # Inference above runs outside the vault lock; the token writes share
         # one transaction of their own.
         with self._vault.batch():
@@ -396,7 +404,8 @@ class PIIVirtualizer:
             out = [text.replace(stand_in, names[raw]) for text in out]
         # A span decided in one text (a name, an address the detector marked only
         # there) is replaced in every other text that holds it.
-        return [self._replace_known_values(scope, text, exempt) if text else text for text in out]
+        return [self._replace_known_values(scope, text, exempt, name_part=part) if text else text
+                for text, part in zip(out, name_parts)]
 
     def _provisional_token(self, scope: str, texts: list[str], taken: dict[str, str]) -> str:
         """A name token that names nothing yet: in no text, the vault and no other stand-in."""
@@ -408,7 +417,8 @@ class PIIVirtualizer:
 
     def _stage_text(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
                     predicted: dict[str, list] | None, deferred: list | None = None,
-                    provisional: dict[str, str] | None = None, key: str | None = None) -> tuple[str, list]:
+                    provisional: dict[str, str] | None = None, key: str | None = None,
+                    name_part: bool = False) -> tuple[str, list]:
         """One text through every pass but the name decisions: the text, and the
         second pass's spans in it (names undecided)."""
         if not text:
@@ -420,7 +430,8 @@ class PIIVirtualizer:
         # keyword, a name the model does not catch twice) never goes back
         # out as text.
         text = self._replace_known_values(session_scope_key, text, exempt,
-                                          deferred=deferred if self._second_pass is not None else None)
+                                          deferred=deferred if self._second_pass is not None else None,
+                                          name_part=name_part)
         # If clipping puts another ref beside a shorthand, its original word
         # boundary disappears. Give it its full spelling while it still has one.
         text = self._expand_known_shorthand(session_scope_key, text)
@@ -664,7 +675,9 @@ class PIIVirtualizer:
         texts: list[str] = []
         keys: list[str | None] = []
         self._walk_keyed(payload, lambda text, key: (texts.append(text), keys.append(key)) and text)
-        results = iter(self._anonymize_many(session_scope_key, texts, exempt, predicted, keys))
+        matcher = self._known_matcher(session_scope_key)
+        name_parts = _sibling_name_parts(payload, matcher.is_name_part) if matcher is not None else None
+        results = iter(self._anonymize_many(session_scope_key, texts, exempt, predicted, keys, name_parts))
         return self._walk_keyed(payload, lambda _text, _key: next(results))
 
     def _map_together(self, mapper, payload: Any, scope: str, exempt: re.Pattern | None,
@@ -1059,14 +1072,22 @@ _LATIN_LETTER_RE = re.compile(r"[A-Za-z\u00c0-\u024f]")
 # A capitalised word right after or right before a span, joined by plain spaces.
 _TITLE_WORD_AFTER = re.compile(r"[ \u00a0]+[A-ZА-ЯЁ][a-zа-яё]")
 _TITLE_WORD_BEFORE = re.compile(r"(?<![\w-])[A-ZА-ЯЁ][a-zа-яё]+[ \u00a0]+$")
-# A word of a name written together with others, joined by plain spaces: a capitalised word,
-# an initial («Р.»), or a person's token. A learned one-word name is a name only in such a run
-# beside another name word the session holds (see _KnownValueMatcher.replace). A run is read
-# at most _NAME_RUN_WORDS words each way.
-_NAME_RUN_WORD = (r"(?:[A-ZА-ЯЁ][a-zа-яё]+(?:-[A-Za-zА-ЯЁа-яё][a-zа-яё]*)*|[A-ZА-ЯЁ]\."
+# A learned one-word name is a name only beside another word of a name (see
+# _KnownValueMatcher.replace). Its neighbours are read along a run of name words: a
+# capitalised word, initials («Р.», «Р.И.», «Р. И.», «A»), or a person's token.
+_NAME_RUN_WORD = (r"(?:[A-ZА-ЯЁ][a-zа-яё]+(?:-[A-Za-zА-ЯЁа-яё][a-zа-яё]*)*"
+                  r"|[A-ZА-ЯЁ]\.?(?:[ \u00a0]?[A-ZА-ЯЁ]\.?)?(?![\w-])"
                   r"|person_name_ref:pe_[0-9a-f]{8})")
-_NAME_RUN_NEXT = re.compile(rf"[ \u00a0]+({_NAME_RUN_WORD})(?![\w-])")
-_NAME_RUN_PREV = re.compile(rf"(?<![\w.:-])({_NAME_RUN_WORD})[ \u00a0]+$")
+_INITIALS_RE = re.compile(r"[A-ZА-ЯЁ]\.?(?:[ \u00a0]?[A-ZА-ЯЁ]\.?)?")
+# Inside a run: plain spaces, or a comma («Петрова, Роза», «Berg, Anna»).
+_NAME_RUN_SEP = r"(?:[ \u00a0]+|[ \u00a0]*,[ \u00a0]*)"
+# Between two learned name words only, never beside an unknown word: a tab, a line break,
+# a table cell, a semicolon, a slash, a dash or a bracket (a name row of a list or export).
+_NAME_ROW_SEP = r"[ \u00a0]*[\t\r\n|;/—–()\[\]-][\s|;/—–()\[\]-]*"
+_NAME_RUN_NEXT = re.compile(rf"({_NAME_RUN_SEP})({_NAME_RUN_WORD})(?![\w-])")
+_NAME_RUN_PREV = re.compile(rf"(?<![\w.:-])({_NAME_RUN_WORD})({_NAME_RUN_SEP})$")
+_NAME_ROW_NEXT = re.compile(rf"{_NAME_ROW_SEP}({_NAME_RUN_WORD})(?![\w-])")
+_NAME_ROW_PREV = re.compile(rf"(?<![\w.:-])({_NAME_RUN_WORD}){_NAME_ROW_SEP}$")
 _NAME_RUN_WORDS = 3
 _NAME_RUN_REACH = 80  # characters looked back for the word before
 _GLUE = ".-+@/"
@@ -1367,44 +1388,105 @@ def _trie_pattern(values: Iterable[str], separator: str = _KNOWN_SEPARATOR, char
     return emit(root)
 
 
-def _beside_a_name_word(text: str, start: int, end: int, lone_spans: set[tuple[int, int]]) -> bool:
-    """Whether the one-word name at ``[start, end)`` stands in a run of name words with
-    another word of a name: a learned one-word name (*lone_spans*), an initial, a person's
-    token. The run may pass over capitalised words the session does not hold (a patronymic)."""
-    def counts(match: re.Match) -> bool:
-        word = match.group(1)
-        return (match.span(1) in lone_spans or word.endswith(".")
-                or word.startswith("person_name_ref:"))
+# A field that holds one part of a person's name.
+_NAME_PART_KEY = re.compile(r"(?i)(?:first|last|sur|given|middle|family|maiden)[\W_]?name|surname|patronymic"
+                            r"|фамили|^имя|_имя|отчеств")
+
+
+def _sibling_name_parts(payload: Any, is_part: Callable[[str], bool]) -> list[bool]:
+    """For each string of *payload*, in ``_walk_keyed``'s order: whether it is a learned
+    one-word name or a word of a learned full name that is part of a name in its object:
+    another such string beside it in the same object, or, under a name-part field
+    (``last_name``, ``first_name``, «фамилия»), another non-empty name-part field beside it
+    (``{"last_name": "Петрова", "first_name": "Роза"}``). A lone one, one under ``name``
+    or ``product``, or items of a list, are not."""
+    flags: list[bool] = []
+
+    def walk(obj: Any) -> None:
+        if isinstance(obj, str):
+            flags.append(False)
+        elif isinstance(obj, dict):
+            parts = [isinstance(v, str) and is_part(v) for v in obj.values()]
+            named = [isinstance(k, str) and _NAME_PART_KEY.search(k) is not None and isinstance(v, str)
+                     and bool(v.strip()) for k, v in obj.items()]
+            together = sum(parts) >= 2
+            for (value, part), in_name in zip(zip(obj.values(), parts), named):
+                if isinstance(value, str):
+                    flags.append(part and (together or (in_name and sum(named) >= 2)))
+                else:
+                    walk(value)
+        elif isinstance(obj, (list, tuple)):
+            for item in obj:
+                walk(item)
+
+    walk(payload)
+    return flags
+
+
+def _beside_a_name_word(text: str, start: int, end: int, learned: Callable[[re.Match, int], bool]) -> bool:
+    """Whether the one-word name at ``[start, end)`` stands beside another word of a name.
+
+    Along a run of name words joined by plain spaces or a comma, up to _NAME_RUN_WORDS each
+    way and across words the session does not hold (a patronymic): a word *learned* by the
+    session (a one-word name, a word of a full name), initials, a person's token, or, joined
+    by plain spaces, a Russian word the morphology reads as a first name, a patronymic or a
+    surname. Across a tab, a line break, a cell, a semicolon, a slash, a dash or a bracket:
+    only the next word, and only a learned one.
+    """
+    def counts(match: re.Match, group: int, spaces: bool) -> bool:
+        word = match.group(group)
+        return (learned(match, group) or word.startswith("person_name_ref:")
+                or _INITIALS_RE.fullmatch(word) is not None
+                or (spaces and _reads_as_a_name_part(word)))
 
     pos = end
     for _ in range(_NAME_RUN_WORDS):
         match = _NAME_RUN_NEXT.match(text, pos)
         if match is None:
             break
-        if counts(match):
+        if counts(match, 2, "," not in match.group(1)):
             return True
         pos = match.end()
+    match = _NAME_ROW_NEXT.match(text, end)
+    if match is not None and learned(match, 1):
+        return True
     pos = start
     for _ in range(_NAME_RUN_WORDS):
         match = _NAME_RUN_PREV.search(text, max(0, pos - _NAME_RUN_REACH), pos)
         if match is None:
             break
-        if counts(match):
+        if counts(match, 1, "," not in match.group(2)):
             return True
         pos = match.start()
-    return False
+    match = _NAME_ROW_PREV.search(text, max(0, start - _NAME_RUN_REACH), start)
+    return match is not None and learned(match, 1)
+
+
+@lru_cache(maxsize=4096)
+def _reads_as_a_name_part(word: str) -> bool:
+    """A Russian word the morphology reads as a first name, a patronymic or a surname."""
+    if not _CYRILLIC_RE.search(word):
+        return False
+    from ._detector_common import _get_morph
+
+    morph = _get_morph()
+    if morph is None:
+        return False
+    return any({"Name", "Patr", "Surn"} & set(parse.tag.grammemes) for parse in morph.parse(word))
 
 
 class _KnownValueMatcher:
     """One compiled pattern over a session's known values."""
 
     def __init__(self, pattern: re.Pattern, folded: dict[str, str], exact: dict[str, str],
-                 names: dict[str, str], lone: frozenset[str] = frozenset()):
+                 names: dict[str, str], lone: frozenset[str] = frozenset(),
+                 name_words: frozenset[str] = frozenset()):
         self._pattern = pattern
         self._folded = folded  # vault-normalized value -> token
         self._exact = exact    # significant characters -> token
         self._names = names    # a full name of two or more words, vault-normalized -> token
         self._lone = lone      # the exact keys that are a one-word name
+        self._name_words = name_words  # the words of the full names, case-folded
 
     @classmethod
     def build(cls, values: Iterable[KnownValue], excluded_categories) -> _KnownValueMatcher | None:
@@ -1414,6 +1496,7 @@ class _KnownValueMatcher:
         exact: dict[str, str] = {}
         names: dict[str, str] = {}
         lone: set[str] = set()
+        name_words: set[str] = set()
         # Oldest first: when two tokens share a value, the first one wins.
         for value in values:
             if category_is_excluded(value.pii_type, excluded_categories):
@@ -1428,11 +1511,13 @@ class _KnownValueMatcher:
                 # A full name in any letter case: «ИВАНОВ ИВАН», «иванов иван». Its words
                 # stay joined by plain spaces only: a name never spans a cell or a line.
                 names.setdefault(_name_text_key(raw), value.ref_token)
+                name_words.update(word.casefold() for word in _NAME_WORD_RE.findall(raw))
             else:
                 # One word keeps its case: a lowercase common word that is also a
                 # first name never becomes a person.
                 exact.setdefault(significant, value.ref_token)
-                if value.pii_type == "[PERSON_NAME]":
+                # Only when the token is the person's: a street learned first keeps its mask.
+                if value.pii_type == "[PERSON_NAME]" and exact[significant] == value.ref_token:
                     lone.add(significant)
         if not folded and not exact and not names:
             return None
@@ -1447,10 +1532,17 @@ class _KnownValueMatcher:
         # keep up to 512 of these large patterns, and with them the session's
         # raw values after the session is closed.
         pattern = _compile_uncached(f"{_KNOWN_LEFT}(?:{union}){_KNOWN_RIGHT}", 0)
-        return cls(pattern, folded, exact, names, frozenset(lone))
+        return cls(pattern, folded, exact, names, frozenset(lone), frozenset(name_words))
+
+    def is_name_part(self, text: str) -> bool:
+        """Whether *text*, the whole of it, is a learned one-word name or a word of a learned full name."""
+        text = text.strip()
+        return bool(text) and (_significant(text) in self._lone or (
+            _NAME_WORD_RE.fullmatch(text) is not None and text.casefold() in self._name_words))
 
     def replace(self, text: str, exempt: list[tuple[int, int]], token_spans: list[tuple[int, int]],
-                deferred: list | None = None, fresh: set[str] | frozenset[str] = frozenset()) -> str:
+                deferred: list | None = None, fresh: set[str] | frozenset[str] = frozenset(),
+                name_part: bool = False) -> str:
         """Each known value in *text* becomes its token.
 
         A one-word name (a first name, a surname) is a name here only beside another
@@ -1489,10 +1581,19 @@ class _KnownValueMatcher:
                 continue
             found.append((start, end, token, _significant(span) in self._lone))
         lone_spans = {(start, end) for start, end, _, lone in found if lone}
+
+        def learned(match: re.Match, group: int) -> bool:
+            # A double first name counts by either half («Anna-Lena» when «Anna» is held).
+            return match.span(group) in lone_spans or any(
+                piece in self._lone or piece.casefold() in self._name_words
+                for piece in (match.group(group), *match.group(group).split("-")))
+
+        whole = text.strip()
         parts: list[str] = []
         pos = 0
         for start, end, token, lone in found:
-            if lone and not _beside_a_name_word(text, start, end, lone_spans):
+            if lone and not (name_part and text[start:end] == whole) and not _beside_a_name_word(
+                    text, start, end, learned):
                 continue
             span = text[start:end]
             if (deferred is not None and lone

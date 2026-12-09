@@ -232,12 +232,28 @@ put a one-word name the session learned over the same word standing alone:
   on or off.
 - Where the detector reads it as a name («Роза придёт в пять», «Перезвоните
   Розе»), it gets the token the session already holds: one person, one token.
-- Beside another word of a name it is still replaced: another one-word name
-  the session learned, an initial or a person's token, in one run of
-  capitalised words joined by plain spaces, across a patronymic the session
-  does not hold («Петрова Роза», «Р. Петрова», «Роза Ивановна Петрова»). Two
-  learned parts written together are a name, and a part is never left as text
-  beside its other part's token.
+- Beside another word of a name it is still replaced. Along a run of name
+  words joined by plain spaces or a comma, up to three words each way and
+  across words the session does not hold (a patronymic), the other word is
+  one of: another one-word name the session learned, a word of a full name it
+  learned, initials («Р.», «Р.И.», «Р. И.», «A»), a person's token, or a
+  Russian word the morphology reads as a first name, a patronymic or a
+  surname (joined by plain spaces only). So «Петрова Р.И.», «Берг, Анна»,
+  «Роза Ивановна Петрова» and «Роза Петрова» after only «Петрова» are still
+  masked where the learned word stands. A part is never left as text beside
+  its other part's token.
+- Across a tab, a line break, a table cell, a semicolon, a slash, a dash or a
+  bracket, only the next word counts, and only when the session learned it:
+  «Петрова | Роза» with both learned is a name row; «Роза | 1500» or «Роза,
+  Лилия, Пион» with one learned is a product list and stays text.
+- In a structured tool result, two learned name words in sibling fields of one
+  object are a name and are both replaced (``{"a": "Петрова", "b": "Роза"}``),
+  and so is a learned word in a name-part field (``last_name``,
+  ``first_name``, «фамилия») when another name-part field beside it is filled.
+  A learned word alone in a field (``{"name": "Роза"}``, ``{"first_name":
+  "Роза"}``) or an item of a list stays text.
+- A word the session learned as another kind of value first (a street «Роза»)
+  keeps that token wherever it stands.
 - A full name the session learned, a phone, an email, an address and every
   other kind of value are replaced wherever they stand, as before.
 
@@ -245,9 +261,19 @@ What this gives up, by design: a one-word name the session learned is text
 wherever no detector reads it as a name and no other word of a name stands
 beside it. Where a host runs no detector (on knowledge text or web pages, say)
 that is every lone mention: «Роза придёт к пяти». So is a full name the
-session never learned whole when only one of its words was learned alone:
-«Роза Петрова» after only «Петрова», with the detector off, stays text where
-the surname was replaced before; with the detector on, the detector reads it.
+session never learned whole when only one of its words was learned alone and
+the other is a word it does not hold: in Russian across a comma, a cell, a
+tab, a line break, a dash or a bracket («Петрова, Роза» after only
+«Петрова»); in Latin script in any form («Anna Berg», «Berg, Anna» after only
+«Berg»), since there is no morphology to tell a first name from a car make.
+Before, the learned word was replaced and the other left as text. With the
+detector on, the detector reads all of these forms except «Surname, First»
+after a comma in Latin script.
+
+Rough edges, kept: a run passes over up to three capitalised words the session
+does not hold («Сорт Роза Ред Наоми Петрова» masks both learned words), and a
+capital letter alone or with a dot reads as an initial («Корпус Б. Роза»
+masks «Роза»).
 
 ### Known limits
 
