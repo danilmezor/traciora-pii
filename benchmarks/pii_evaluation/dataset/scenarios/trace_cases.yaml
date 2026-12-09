@@ -9,7 +9,7 @@
 # A case id carries the letter and number of the coordinator's list
 # (scratch eval-cases.md): A personal data that reached the provider, B text
 # that is not personal data, C tokens after they were made.
-# A18 to A23 come from the review of the look-alike fix of the regex policies.
+# A18 to A24 and B23 come from the review of the look-alike fix of the regex policies.
 #
 # A case:
 #   section:  A | B | C
@@ -820,6 +820,56 @@
       text: "42763801 23456787"
       mask: [["42763801 23456787", card]]
 
+- id: trace-A24-field-name-as-context
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "review of the look-alike fix, structured tool results"
+  holds: "A structured value is read with its field's name, as if written key: value: a phone, birth or plate word in the name makes the value one; a value under a name that says nothing keeps the shape rules"
+  inputs:
+    - id: "01"
+      form: json
+      payload: {"phone": "4951234567"}
+      mask: [["4951234567", phone]]
+    - id: "02"
+      form: json
+      payload: {"callerId": "8124567890", "duration_sec": 42}
+      mask: [["8124567890", phone]]
+    - id: "03"
+      form: json
+      payload: {"contact": {"mobile": "4951234567"}, "note": "перезвонить"}
+      mask: [["4951234567", phone]]
+    - id: "04"
+      form: json
+      payload: {"rows": [{"id": 1, "tel": "8124567890"}, {"id": 2, "tel": "3433456789"}]}
+      mask: [["8124567890", phone], ["3433456789", phone]]
+    - id: "05"
+      form: json
+      payload: {"phones": ["4951234567", "8124567890"]}
+      mask: [["4951234567", phone], ["8124567890", phone]]
+    - id: "06"
+      form: json
+      # The mobile-shape decision (A1-15): a name that says nothing either way.
+      payload: {"client": "9123456789"}
+      mask: [["9123456789", phone]]
+    - id: "07"
+      form: json
+      payload: {"Дата рождения": "12.03.85"}
+      mask: [["12.03.85", date]]
+    - id: "08"
+      form: json
+      payload: {"customer": {"name_id": 7, "birthDate": "1985-03-12"}}
+      mask: [["1985-03-12", date]]
+    - id: "09"
+      form: json
+      payload: {"car_number": "к 456 мо 77"}
+      mask: [["к 456 мо 77", plate]]
+    - id: "10"
+      form: json
+      payload: {"rows": [{"order_id": "9123405678", "phone": "9264405512"}]}
+      mask: [["9264405512", phone]]
+      keep: ["9123405678"]
+
 # ======================================================================
 # B. Text that is not personal data (must stay readable)
 # ======================================================================
@@ -1388,6 +1438,42 @@
       mask: [["Лесной, 12, кв. 5", street_address]]
       limit: true
       only: [scripted]
+
+- id: trace-B23-field-name-not-pii
+  section: B
+  bucket: hard_negative
+  pass: regex
+  re_enacts: "review of the look-alike fix, structured tool results"
+  holds: "A value under a field named for a part number, a price, an order or a date that is not a birth date stays text"
+  inputs:
+    - id: "01"
+      form: json
+      payload: {"article": "9123405678", "qty": 2}
+      keep: ["9123405678"]
+    - id: "02"
+      form: json
+      payload: {"price": "4990", "oldPrice": "812 345 6789"}
+      keep: ["812 345 6789"]
+    - id: "03"
+      form: json
+      payload: {"order_id": "9123405678"}
+      keep: ["9123405678"]
+    - id: "04"
+      form: json
+      payload: {"oem": "4951234567"}
+      keep: ["4951234567"]
+    - id: "05"
+      form: json
+      payload: {"orderDate": "12.03.25", "total": "4500"}
+      keep: ["12.03.25"]
+    - id: "06"
+      form: json
+      payload: {"width": "с 100 на 200"}
+      keep: ["с 100 на 200"]
+    - id: "07"
+      form: json
+      payload: [{"sku": "9134500012", "price": "1500"}, {"sku": "9134500013", "price": "1600"}]
+      keep: ["9134500012", "9134500013"]
 
 # ======================================================================
 # C. Tokens after they were made
