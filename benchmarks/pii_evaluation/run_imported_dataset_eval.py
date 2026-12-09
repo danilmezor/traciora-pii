@@ -445,8 +445,12 @@ def _build_detectors(
     opf_model: Optional[str] = None,
     encoder_model: Optional[str] = None,
     second_pass: str = "opf",
+    regex_policies: Optional[list[str]] = None,
 ):
     """Return (regex_detectors, second_pass_detector_or_None).
+
+    ``regex_policies`` scores the union of those policies, as the product
+    runs them (ru, en and de); by default the dataset locale's policy alone.
 
     ``second_pass`` selects the layer-2 implementation:
       * ``"opf"`` — our fine-tuned OPF; ``opf_model`` overrides the registry
@@ -464,10 +468,11 @@ def _build_detectors(
       * ``"none"`` — regex-only ablation; returns ``(regex_detectors, None)``.
     """
     from traciora_pii.config import load_config
-    from traciora_pii.policies.loader import compile_regex_policy, load_regex_policy
+    from traciora_pii.policies.loader import compile_multi_regex_policy, compile_regex_policy, load_regex_policy
 
     cfg = load_config()
-    regex_detectors = compile_regex_policy(load_regex_policy(spec["locale"]))
+    regex_detectors = (compile_multi_regex_policy(regex_policies) if regex_policies
+                       else compile_regex_policy(load_regex_policy(spec["locale"])))
 
     if second_pass == "none":
         return regex_detectors, None
@@ -842,6 +847,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     add_detector_llm_flags(parser)
     parser.add_argument(
+        "--regex-policies",
+        default=None,
+        help="Comma-separated regex policies scored together, as the product runs them "
+             "(ru,en,de). Default: the dataset locale's policy alone.",
+    )
+    parser.add_argument(
         "--internal-slug",
         default=None,
         help=(
@@ -910,6 +921,7 @@ def main(argv: list[str] | None = None) -> int:
     regex_detectors, opf_detector = _build_detectors(
         spec, opf_model=args.opf_model, encoder_model=args.encoder_model,
         second_pass=second_pass,
+        regex_policies=args.regex_policies.split(",") if args.regex_policies else None,
     )
 
     run = EvalRun(dataset=args.dataset)

@@ -75,8 +75,15 @@ patterns:
     # lookarounds reject a date-shaped run inside a longer dotted or dashed
     # number (5.2.0.1234, ORD-2026-0815).
     pattern: '(?<![\w./-])(?:\d{1,2}[./-]\d{1,2}[./-](?:19\d{2}|200\d|201[0-5]|\d{2})|(?:19\d{2}|200\d|201[0-5])[./-]\d{1,2}[./-]\d{1,2})(?![\w]|[./-]\d)'
-    keyword_anchors: [рожд, родил, родивш, 'д.р.', 'д. р.', 'г.р.', 'г. р.', born, birth, dob$, 'd.o.b', geboren, 'geb.', geburt]
+    keyword_anchors: [рожд, родил, родивш, 'д.р.', 'д. р.', др$, 'д/р', 'г.р.', 'г. р.', born, birth, bday, bdate, dob$, 'd.o.b', geboren, 'geb.', geb$, geburt]
     keyword_match: word
+
+  - name: date_alone
+    placeholder: '[DATE]'
+    # A date that is the whole value, as a structured leaf is, is masked on its
+    # own ({"birth_date": "1985-03-12"}): the key is not part of the text, so a
+    # birth date there has no birth word to stand beside.
+    pattern: '\A\s*(?P<value>(?:\d{1,2}[./-]\d{1,2}[./-](?:19\d{2}|200\d|201[0-5]|\d{2})|(?:19\d{2}|200\d|201[0-5])[./-]\d{1,2}[./-]\d{1,2}))\s*\Z'
 
   - name: email
     placeholder: '[EMAIL]'
@@ -100,11 +107,11 @@ patterns:
 
   - name: credit_card_run
     placeholder: '[CARD]'
-    # Sixteen to nineteen digits in one run, standing alone (not glued to an
+    # Sixteen to nineteen digits in one run or in two groups, standing alone (not glued to an
     # id or a decimal: kiosk-3:4111111111111111, 1.2345678901234560): a card
     # by its length and Luhn, unless the word before it names a barcode, an
     # order or a price. Thirteen to fifteen digits are an EAN's length too.
-    pattern: '(?<![\w.,:/-])\d{16,19}(?!\w|[.,:/-]\w)'
+    pattern: '(?<![\w.,:/-])(?=(?:\d ?){15,18}\d(?!\d))(?:\d{16,19}|\d{4,8} \d{8,15})(?!\w|[.,:/-]\w)'
     validator: luhn
     keyword_anchors: [карт, card, visa, mastercard, maestro, amex, оплат, karte, kreditkarte, zahlung, payment, pan$]
     keyword_required: false
@@ -154,11 +161,13 @@ patterns:
 
   - name: us_phone_spaced
     placeholder: '[PHONE]'
-    # Three, three and four digits with spaces, in the North American plan
-    # (area and exchange start 2-9): a phone, unless the word just before it
-    # names a part number or a price ("oldPrice":"812 345 6789", OEM). A part
-    # number such as 029 650 0026 does not fit the plan.
-    pattern: '(?<![\w+.,])(?<!\d\s)(?:1\s)?[2-9]\d{2}\s[2-9]\d{2}\s?\d{4}(?!\w|[.,]\d|\s\d)'
+    # Three, three and four digits with a space after the first group and any
+    # separator after the second (495 123 4567, 495 123-4567), or three and
+    # seven (495-1234567): a phone, unless the word just before it names a part
+    # number or a price ("oldPrice":"812 345 6789", OEM). Never after another
+    # digit group, except a country code (+90 532 123 4567). A leading 0 is a
+    # part number's (MEYLE 029 650 0026) or a domestic landline's, read elsewhere.
+    pattern: '(?<![\w+.,])(?:(?<=\+\d\s)|(?<=\+\d\d\s)|(?<=\+\d\d\d\s)|(?<!\d\s))(?:1\s)?(?:[1-9]\d{2}\s\d{3}[\s.\-]?\d{4}|[2-9]\d{2}[\s\-]\d{7})(?!\w|[.,]\d|[\s\-]\d)'
     validator: phone
     keyword_anchors: [тел, tel, моб, сотов, звони, звонок, звонк, позвони, перезвони, дозвони, созвони, связи$, свяж, контакт, факс, абонент, whatsapp, ватсап, вотсап, viber, вайбер, 'мой номер', 'с номера', 'на номер', phone, call, mobile, cell, fax, contact, reach, sms, msisdn, hotline, helpline, kontakt, kontaktier, ruf, anruf, rückruf, rückfrage, erreich, melde, unter$, notruf, handy, mobil, festnetz]
     keyword_required: false
@@ -196,9 +205,10 @@ patterns:
 
   - name: vin_checked
     placeholder: '[VIN]'
-    # Without a VIN word, capitals only and a right check digit (position 9):
-    # a hash or an id in this shape passes about 1 in 11.
-    pattern: '(?-i:\b(?=[A-HJ-NPR-Z0-9]{0,16}\d)(?=[A-HJ-NPR-Z0-9]{0,16}[A-HJ-NPR-Z])[A-HJ-NPR-Z0-9]{17}\b)'
+    # Without a VIN word: a right check digit (position 9), or a letter no hex
+    # digit has and four final digits, the maker's serial. A hex hash has
+    # neither and passes the check digit about 1 in 11.
+    pattern: '\b(?=[A-HJ-NPR-Z0-9]{0,16}\d)(?=[A-HJ-NPR-Z0-9]{0,16}[A-HJ-NPR-Z])[A-HJ-NPR-Z0-9]{17}\b'
     validator: vin
   - name: us_plate
     placeholder: '[LICENSE_PLATE]'

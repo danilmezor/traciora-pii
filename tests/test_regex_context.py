@@ -143,3 +143,57 @@ def test_a_label_naming_a_phone_first_keeps_the_phone(product):
     text = "Phone Number for Order Placement: 407-950-6495"
     assert ("407-950-6495", "[PHONE]") in _found(text, product)
     assert _found('{"caller": "9264405512", "order_id": "9123405678"}', product) == {("9264405512", "[PHONE]")}
+
+
+# ---- the review of the look-alike fix --------------------------------------------
+
+@pytest.mark.parametrize("text,value", [
+    ("Заказ 12, Петров 912-345-6789", "912-345-6789"),
+    ("Цена 4500, Петров 495-123-4567", "495-123-4567"),
+    ("Order 4521 John Smith (212) 555-0199", "(212) 555-0199"),
+    ("Bestellung 4521, Herr Müller 0171 1234567", "0171 1234567"),
+    ("Сумма 5400, клиент Петров 9123456789", "9123456789"),
+])
+def test_a_negative_word_does_not_reach_past_a_name_or_a_number(product, text, value):
+    assert (value, "[PHONE]") in _found(text, product)
+
+
+@pytest.mark.parametrize("text", ["Заказ 12, артикул 9123405678", "кат.номер: 9134500012",
+                                  '{"order_id": "9123405678"}', "OE nummer: 340-202-1180"])
+def test_a_negative_word_reaches_past_punctuation_and_a_label(product, text):
+    assert not {p for _, p in _found(text, product)} & {"[PHONE]"}
+
+
+@pytest.mark.parametrize("text,value,placeholder", [
+    ("Петров 495 123 4567", "495 123 4567", "[PHONE]"),
+    ("495 123-4567", "495 123-4567", "[PHONE]"),
+    ("495-1234567", "495-1234567", "[PHONE]"),
+    ("+90 532 123 4567", "532 123 4567", "[PHONE]"),
+    ('{"from": "79123456789"}', "79123456789", "[PHONE]"),
+    ("030 1234 5678", "030 1234 5678", "[PHONE]"),
+    ("А 123 ВС 77", "А 123 ВС 77", "[LICENSE_PLATE]"),
+    ("машина а 123 вс 77", "а 123 вс 77", "[LICENSE_PLATE]"),
+    ("а 123 вс 77", "а 123 вс 77", "[LICENSE_PLATE]"),
+    ("XTA210990Y2765432", "XTA210990Y2765432", "[VIN]"),
+    ("Вот данные: WVWZZZ1KZAW123456, 2019", "WVWZZZ1KZAW123456", "[VIN]"),
+    ("др 12.03.1985", "12.03.1985", "[DATE]"),
+    ("geb 12.03.1985", "12.03.1985", "[DATE]"),
+    ("1985-03-12", "1985-03-12", "[DATE]"),
+    ("4276 380123456787", "4276 380123456787", "[CARD]"),
+])
+def test_the_review_values_are_found(product, text, value, placeholder):
+    assert (value, placeholder) in _found(text, product)
+
+
+@pytest.mark.parametrize("text", [
+    '{"account_id": "71234567890"}', "Ширина с 100 на 200 мм", "в 155 Нм", "MEYLE 029 650 0026",
+    '{"etag": "5d41402abc4b2a76b"}', "Подрядчик приедет 12.03.2014", "приеду 12.03.2014",
+])
+def test_the_review_look_alikes_stay_text(product, text):
+    assert _found(text, product) == set()
+
+
+@pytest.mark.parametrize("value,ok", [("WVWZZZ1KZAW123456", True), ("XTA210990Y2765432", True),
+                                      ("5D41402ABC4B2A76B", False), ("ABCDEF0123456789A", False)])
+def test_vin_reads_a_serial_or_a_check_digit(value, ok):
+    assert validators.vin(value) is ok

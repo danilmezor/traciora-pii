@@ -506,9 +506,7 @@ def test_second_pass_batch_and_scalar_only_read_regex_prepared_inputs(vault, sco
     assert pii.rehydrate_structured(scope, safe) == payload
 
 
-# A German landline in its domestic form needs a phone word (it has a part number's
-# shape), so the domestic case here is a mobile number, which needs none.
-@pytest.mark.parametrize("phone", ["0151 55501234", "+7 495 555-01-23", "+1 (202) 555-0123"])
+@pytest.mark.parametrize("phone", ["030 55501234", "0151 55501234", "+7 495 555-01-23", "+1 (202) 555-0123"])
 @pytest.mark.parametrize("where", ["before", "after", "between"])
 def test_phone_next_to_uuid_round_trips(vault, scope, phone, where):
     from traciora_pii.config import PIIConfig
@@ -521,6 +519,17 @@ def test_phone_next_to_uuid_round_trips(vault, scope, phone, where):
     pii = PIIVirtualizer(vault, config=config)
     masked = pii.anonymize_text(scope, source)
     assert REF_TOKEN_PATTERN.sub("[PHONE]", masked) == before + "[PHONE]" + after
+    assert pii.rehydrate_text(scope, masked) == source
+
+
+def test_landline_after_its_word_next_to_uuid_round_trips(vault, scope):
+    from traciora_pii.config import PIIConfig
+
+    source = "Tel. 030 55501234" + "12345678-cafe-4abc-8312-123456789012"
+    config = PIIConfig().with_overrides({"detector": {"regex_policies": ["de", "ru", "en"]}})
+    pii = PIIVirtualizer(vault, config=config)
+    masked = pii.anonymize_text(scope, source)
+    assert REF_TOKEN_PATTERN.sub("[PHONE]", masked) == "Tel. [PHONE]12345678-cafe-4abc-8312-123456789012"
     assert pii.rehydrate_text(scope, masked) == source
 
 

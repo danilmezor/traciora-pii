@@ -9,6 +9,7 @@
 # A case id carries the letter and number of the coordinator's list
 # (scratch eval-cases.md): A personal data that reached the provider, B text
 # that is not personal data, C tokens after they were made.
+# A18 to A23 come from the review of the look-alike fix of the regex policies.
 #
 # A case:
 #   section:  A | B | C
@@ -701,6 +702,10 @@
       form: chat
       text: "Ширина с 100 на 200 мм"
       keep: ["с 100 на 200"]
+    - id: "10"
+      form: json
+      payload: {"gosnomer": "а 123 вс 77"}
+      mask: [["а 123 вс 77", plate]]
 
 - id: trace-A21-vin-without-word
   section: A
@@ -790,6 +795,14 @@
       form: chat
       text: "Подрядчик приедет 12.03.2014"
       keep: ["12.03.2014"]
+    - id: "10"
+      form: json
+      payload: {"comment": "приеду 12.03.2014"}
+      keep: ["12.03.2014"]
+    - id: "11"
+      form: json
+      payload: {"birth_date": "1985-03-12"}
+      mask: [["1985-03-12", date]]
 
 - id: trace-A23-card-two-groups
   section: A

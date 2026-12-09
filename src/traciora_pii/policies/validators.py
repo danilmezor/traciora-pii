@@ -130,15 +130,22 @@ _VIN_VALUES = {**{str(d): d for d in range(10)},
 _VIN_WEIGHTS = (8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2)
 
 
-def vin(value: str) -> bool:
-    """Return ``True`` iff the 17-character ``value`` carries a right check digit (position 9).
+_NOT_HEX = frozenset("GHJKLMNPRSTUVWXYZ")
 
-    The check digit is required in North America and common elsewhere; a VIN
-    without one is still found beside its keyword.
+
+def vin(value: str) -> bool:
+    """Return ``True`` iff the 17-character ``value`` reads as a VIN rather than a hash.
+
+    Either it carries a right check digit (position 9), which North America
+    requires, or it has a letter no hex digit has and ends in four digits, the
+    serial number every maker writes there (XTA210990Y2765432, WVWZZZ1KZAW123456).
+    A hex hash (5D41402ABC4B2A76B) has neither.
     """
     value = value.upper()
     if len(value) != 17 or any(c not in _VIN_VALUES for c in value):
         return False
+    if value[-4:].isdigit() and any(c in _NOT_HEX for c in value):
+        return True
     total = sum(_VIN_VALUES[c] * w for c, w in zip(value, _VIN_WEIGHTS))
     check = total % 11
     return value[8] == ("X" if check == 10 else str(check))

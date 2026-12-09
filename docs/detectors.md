@@ -35,8 +35,8 @@ apart, so a pattern in a policy YAML may declare its context:
 | `keyword_anchors` | Words looked for within `lookaround_chars` (default 40) on either side of the match. |
 | `keyword_required` | `true` (default): the match is kept only with a keyword. `false`: the shape is enough; the keywords only override a negative anchor. |
 | `keyword_match` | `substring` (default) finds a keyword anywhere; `word` only where a word starts (`тел` in «тел.», never in «производитель»; `price` in `oldPrice`). A word ending in `$` must end there too (`заказ$` is never «заказчик»). |
-| `negative_anchors` | Words that drop the match when one starts within `negative_chars` (default 32) before it, unless a keyword stands between that word and the match: the word nearest the value names it. |
-| `validator` | A check the match must pass: `luhn`, `snils`, `iban` (mod 97), `vin` (check digit), `phone` (not a decimal), `phone_ten_digits`. |
+| `negative_anchors` | Words that drop the match when one starts within `negative_chars` (default 32) before it and nothing but punctuation or a label word (номер, number, nr, id) stands between: «артикул 9123405678», `"order_id": "…"`. A name, another number or a keyword in between ends its reach: «Заказ 12, Петров 912-345-6789» is a phone. |
+| `validator` | A check the match must pass: `luhn`, `snils`, `iban` (mod 97), `vin` (check digit, or a non-hex letter and a four-digit serial), `phone` (not a decimal), `phone_ten_digits`. |
 | a group named `value` | The part of the match that is masked; the rest is context (`серия 4508 номер 123456`). |
 
 The built-in policies use them so that the look-alikes stay readable and the
@@ -44,26 +44,33 @@ values they resemble are still masked:
 
 - A Russian mobile number (9xx) without +7 or 8 is a phone in the groupings
   people write, unbroken or not, unless a part number, order, price or tax id
-  word stands just before it. Any other ten digits need a phone word. A
-  ten-digit run alone in a table cell is masked when it has a mobile's shape
-  and left otherwise.
-- A decimal is never a phone. Three, three and four digits with spaces are a
-  phone in the North American plan, or beside a phone word. A German landline
-  in its domestic form needs a phone word; a German mobile does not.
+  word stands just before it. So is eleven digits from 79 with no plus. Any
+  other ten digits need a phone word. A ten-digit run alone in a table cell is
+  masked when it has a mobile's shape and left otherwise.
+- A decimal is never a phone. Three, three and four digits (495 123 4567,
+  495 123-4567) and three and seven (495-1234567) are a phone. A German
+  landline is a phone on its own when grouped as one (030 12345678,
+  030 1234 5678); in a grouping a part number shares (029 650 0026) it needs a
+  phone word. A German mobile needs none.
 - A Russian plate is letters, digits and letters written together, in Cyrillic
-  or in Latin capitals, never inside a word. Spaced or in lowercase Latin it
-  needs a plate word.
-- A card is grouped as printed, or is 16 to 19 digits standing alone, or has a
-  card word; Luhn always. A date is a date of birth only beside a birth word.
-  An IBAN must pass mod 97, unbroken or in groups of four. A VIN has a VIN word
-  or, in capitals, a right check digit. A Russian passport number needs
-  «паспорт» or «выдан», or is written «серия … номер …».
+  or in Latin capitals, never inside a word; spaced in Cyrillic capitals with
+  its region (А 123 ВС 77); or spaced, as the whole value of a field. Spaced
+  in lowercase anywhere else, or in lowercase Latin, it needs a plate word:
+  «с 100 на 200» has its shape.
+- A card is grouped as printed, or is 16 to 19 digits standing alone in one
+  run or two groups, or has a card word; Luhn always. A date is a date of
+  birth beside a birth word (рожд, др, д/р, geb, dob, bday) or as the whole
+  value of a field. An IBAN must pass mod 97, unbroken or in groups of four.
+  A VIN has a VIN word, a right check digit, or a letter no hex digit has and
+  a four-digit serial. A Russian passport number needs «паспорт» or «выдан»,
+  or is written «серия … номер …».
 
 A phone is found when it is written as one number, in any of the groupings
 above, with a dash inside it, or with its head left beside its own token. A
 phone whose digits are split by other words or by a turn of dialogue, or said
 in number words, is a known limit: a pattern that masked short digit groups
-would also take prices, quantities and times.
+would also take prices, quantities and times. So is a date straight after a
+name with no birth word: the regex pass does not know names.
 
 The regex pass is precise but finds no names or addresses: on the 309-query
 trilingual benchmark it reaches micro precision 1.000 and recall 0.872, and its

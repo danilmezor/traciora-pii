@@ -154,6 +154,11 @@ def word_anchor_pattern(words: Iterable[str]) -> re.Pattern | None:
     return re.compile(rf"(?:(?<!{_LETTER})|(?<=[a-zа-яё])(?=[A-ZА-ЯЁ]))(?i:{alternation})")
 
 
+# What may stand between a negative word and its value: the rest of the word
+# (order_id), punctuation, and a label word.
+_LABEL_GAP = re.compile(r"^\w*|(?i:\b(?:номер|nummer|number|nr|no|id)\b)")
+
+
 def _anchor_between(detector: PIIDetector, text: str, start: int, end: int) -> bool:
     if detector.keyword_re is not None:
         return detector.keyword_re.search(text, start, end) is not None
@@ -173,11 +178,14 @@ def _keyword_ok(text: str, finding_start: int, finding_end: int, detector: PIIDe
         for last in detector.negative_re.finditer(text, max(0, finding_start - detector.negative_chars),
                                                   finding_start):
             pass
-        # The word nearest before the value names it: «артикул 9123405678» is a part
-        # number, «заказ 12, тел. 9123456789» a phone, and in
-        # {"caller": "…", "order_id": "9123405678"} the second value is an order id.
+        # The word names the value only when nothing but punctuation or a label word
+        # stands between them: «артикул 9123405678», {"order_id": "9123405678"},
+        # «кат.номер: 9134500012». A name or another number in between ends its reach:
+        # «Заказ 12, Петров 912-345-6789» is a phone.
+        if last is not None and any(c.isalnum() for c in _LABEL_GAP.sub("", text[last.end():finding_start])):
+            last = None
         # A label that names a phone first and then says what it is for, with no
-        # other number in it, is a phone's label: "Phone Number for Order Placement: …".
+        # other number in it, is a phone's label: "Phone Number for Order: …".
         if last is not None and detector.keywords:
             label = max(0, finding_start - detector.lookaround_chars)
             first = (detector.keyword_re.search(text, label, last.start()) if detector.keyword_re is not None
