@@ -1402,6 +1402,78 @@
       detect: ["Judge Brown"]
       mask: [["Brown", person_name]]
 
+# B19: a word the session learned as a one-word name (a first name, a surname, or a product
+# the name pass once read as a person) is not personal data on its own. The known-value pass
+# no longer puts it over the same word met later; a full name it learned is still replaced
+# everywhere (C2b to C2e), and so is every other kind of value (B19b 05 and 06).
+- id: trace-B19-learned-word-name-pass
+  section: B
+  bucket: no_pii_control
+  pass: name
+  re_enacts: "over-masking: a word the session learned as a first name, met later as a product's name"
+  holds: "A first name the session learned alone is not put over the same word where the name pass reads no person; where it reads one, it is the same token"
+  seed: [["[PERSON_NAME]", "Роза"]]
+  inputs:
+    - id: "01"
+      form: chat
+      text: "Другой вопрос: в наличии букеты «Роза» — 1 500 ₽ и «Лилия» — 1 200 ₽. Напиши их названия латиницей."
+      keep: ["Роза", "Лилия"]
+    - id: "02"
+      form: json
+      payload: {"name": "Роза", "price": 1500, "stock": 12}
+      keep: ["Роза"]
+    - id: "03"
+      form: chat
+      text: "Перезвоните Розе после обеда."
+      detect: ["Розе"]
+      mask: [["Розе", person_name]]
+      same: [["Розе", "Роза"]]
+      only: [scripted]
+    - id: "04"
+      form: chat
+      text: "Звонила Роза, просила обратный звонок."
+      detect: ["Роза"]
+      mask: [["Роза", person_name]]
+
+- id: trace-B19b-learned-word-name-pass-off
+  section: B
+  bucket: no_pii_control
+  pass: regex
+  re_enacts: "over-masking: a make learned as a name, put back over a knowledge page"
+  holds: "With no name pass, a one-word name the session learned stays text where it stands alone (04 is a person: lost by design, a one-word name is not personal data); every other kind of value it learned is still replaced"
+  seed:
+    - ["[PERSON_NAME]", "Роза"]
+    - ["[PERSON_NAME]", "Solaris"]
+    - ["[PHONE]", "+7 912 345-67-89"]
+    - ["[EMAIL]", "roza.petrova@example.com"]
+    - ["[STREET_ADDRESS]", "Лесная, 12"]
+    - ["[LICENSE_PLATE]", "А123ВС77"]
+  inputs:
+    - id: "01"
+      form: web
+      text: "# Роза\nБукет «Роза» из 15 стеблей, 1 500 ₽."
+      keep: ["Роза"]
+    - id: "02"
+      form: sql
+      text: "| товар | цена |\n|---|---|\n| Роза | 1500 |\n| Лилия | 1200 |"
+      keep: ["Роза", "Лилия"]
+    - id: "03"
+      form: web
+      text: "Kia Rio, Hyundai Solaris и Skoda Rapid — в наличии"
+      keep: ["Hyundai Solaris"]
+    - id: "04"
+      form: web
+      text: "Роза придёт к пяти."
+      keep: ["Роза"]
+    - id: "05"
+      form: web
+      text: "Клиент 8 912 345-67-89, почта roza.petrova@example.com"
+      mask: [["8 912 345-67-89", phone], ["roza.petrova@example.com", email]]
+    - id: "06"
+      form: web
+      text: "Адрес: Лесная, 12; машина А123ВС77."
+      mask: [["Лесная, 12", street_address], ["А123ВС77", plate]]
+
 - id: trace-B16-event-street-as-name
   section: B
   bucket: no_pii_control
@@ -1827,6 +1899,169 @@
       text: "автор: Сидорова Е.А., 2 комментария"
       detect: ["Сидорова"]
       mask: [["Сидорова", person_name]]
+
+# C2b to C2e guard the full name around B19's change: a full name the session learned whole
+# keeps one token in every form the known-value pass or the name pass caught before, and two
+# learned one-word parts of a name standing together are a name, not two ordinary words.
+- id: trace-C2b-one-word-cuts-a-full-name
+  section: C
+  bucket: identity
+  pass: regex
+  re_enacts: "found by the learned-word fix: a first name learned alone takes the front of the full name learned whole"
+  holds: "With no name pass, a full name the session learned whole is one token even when its first name was learned alone too"
+  seed: [["[PERSON_NAME]", "Роза"], ["[PERSON_NAME]", "Роза Петрова"]]
+  inputs:
+    - id: "01"
+      form: web
+      text: "Роза Петрова придёт к пяти."
+      mask: [["Роза Петрова", person_name]]
+    - id: "02"
+      form: sql
+      text: "| Роза Петрова | +7 912 345-67-89 |"
+      mask: [["Роза Петрова", person_name], ["+7 912 345-67-89", phone]]
+
+- id: trace-C2c-full-name-forms-name-pass-off
+  section: C
+  bucket: identity
+  pass: regex
+  re_enacts: "guard for B19: the forms the known-value pass catches with no name pass"
+  holds: "A full name learned whole is its own token in its stored order in any letter case; the other forms are left to the name pass (limits, recorded)"
+  seed: [["[PERSON_NAME]", "Роза Петрова"]]
+  inputs:
+    - id: "01"
+      form: web
+      text: "Роза Петрова придёт."
+      mask: [["Роза Петрова", person_name]]
+    - id: "02"
+      form: web
+      text: "РОЗА ПЕТРОВА придёт."
+      mask: [["РОЗА ПЕТРОВА", person_name]]
+      same: [["РОЗА ПЕТРОВА", "Роза Петрова"]]
+    - id: "03"
+      form: web
+      text: "роза петрова придёт."
+      mask: [["роза петрова", person_name]]
+      same: [["роза петрова", "Роза Петрова"]]
+    - id: "04"
+      form: web
+      text: "передай розе петровой ключи"
+      mask: [["розе петровой", person_name]]
+      same: [["розе петровой", "Роза Петрова"]]
+    - id: "05"
+      form: web
+      text: "Петрова Роза придёт."
+      mask: [["Петрова Роза", person_name]]
+      limit: true
+    - id: "06"
+      form: web
+      text: "Передай Розе Петровой."
+      mask: [["Розе Петровой", person_name]]
+      limit: true
+    - id: "07"
+      form: web
+      text: "Роза Ивановна Петрова придёт."
+      mask: [["Роза Ивановна Петрова", person_name]]
+      limit: true
+    - id: "08"
+      form: web
+      text: "Р. Петрова придёт."
+      mask: [["Петрова", person_name]]
+      limit: true
+
+- id: trace-C2d-learned-parts-together-name-pass-off
+  section: C
+  bucket: identity
+  pass: regex
+  re_enacts: "guard for B19: a full name whose parts the session also learned alone"
+  holds: "With no name pass, two learned parts of a name standing together, or one beside an initial, are each still replaced; the full name in its stored order is one token"
+  seed: [["[PERSON_NAME]", "Роза Петрова"], ["[PERSON_NAME]", "Роза"], ["[PERSON_NAME]", "Петрова"]]
+  inputs:
+    - id: "01"
+      form: web
+      text: "Роза Петрова придёт."
+      mask: [["Роза Петрова", person_name]]
+    - id: "02"
+      form: web
+      text: "Петрова Роза придёт."
+      mask: [["Петрова", person_name], ["Роза", person_name]]
+    - id: "03"
+      form: web
+      text: "Петрова Р. придёт."
+      mask: [["Петрова", person_name]]
+    - id: "04"
+      form: web
+      text: "Р. Петрова придёт."
+      mask: [["Петрова", person_name]]
+    - id: "05"
+      form: web
+      text: "Роза Ивановна Петрова придёт."
+      mask: [["Роза", person_name], ["Петрова", person_name]]
+    - id: "06"
+      form: web
+      text: "Петрова Роза Ивановна придёт."
+      mask: [["Петрова", person_name], ["Роза", person_name]]
+    - id: "07"
+      form: web
+      text: "РОЗА ПЕТРОВА придёт."
+      mask: [["РОЗА ПЕТРОВА", person_name]]
+      same: [["РОЗА ПЕТРОВА", "Роза Петрова"]]
+    - id: "08"
+      form: web
+      text: "Букет «Роза» и чай «Петрова»."
+      keep: ["Роза", "Петрова"]
+
+- id: trace-C2e-full-name-forms-name-pass
+  section: C
+  bucket: identity
+  pass: name
+  re_enacts: "guard for B19: the forms the name pass joins to a full name learned whole"
+  holds: "With the name pass on, every form of a full name learned whole keeps its token; initials keep their own (decision 4)"
+  seed: [["[PERSON_NAME]", "Роза Петрова"]]
+  inputs:
+    - id: "01"
+      form: chat
+      text: "Роза Петрова придёт."
+      detect: ["Роза Петрова"]
+      mask: [["Роза Петрова", person_name]]
+    - id: "02"
+      form: chat
+      text: "Петрова Роза придёт."
+      detect: ["Петрова Роза"]
+      mask: [["Петрова Роза", person_name]]
+      same: [["Петрова Роза", "Роза Петрова"]]
+    - id: "03"
+      form: chat
+      text: "Нет Розы Петровой."
+      detect: ["Розы Петровой"]
+      mask: [["Розы Петровой", person_name]]
+      same: [["Розы Петровой", "Роза Петрова"]]
+    - id: "04"
+      form: chat
+      text: "Передай Розе Петровой."
+      detect: ["Розе Петровой"]
+      mask: [["Розе Петровой", person_name]]
+      same: [["Розе Петровой", "Роза Петрова"]]
+    - id: "05"
+      form: chat
+      text: "РОЗА ПЕТРОВА придёт."
+      mask: [["РОЗА ПЕТРОВА", person_name]]
+      same: [["РОЗА ПЕТРОВА", "Роза Петрова"]]
+    - id: "06"
+      form: chat
+      text: "Роза Ивановна Петрова придёт."
+      detect: ["Роза Ивановна Петрова"]
+      mask: [["Роза Ивановна Петрова", person_name]]
+      same: [["Роза Ивановна Петрова", "Роза Петрова"]]
+    - id: "07"
+      form: chat
+      text: "Петрова Р. придёт."
+      detect: ["Петрова"]
+      mask: [["Петрова", person_name]]
+    - id: "08"
+      form: chat
+      text: "Р. Петрова придёт."
+      detect: ["Петрова"]
+      mask: [["Петрова", person_name]]
 
 - id: trace-C3-span-crosses-cell
   section: C
