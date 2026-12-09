@@ -99,6 +99,38 @@
       form: web
       text: "артикул 9123405678, в наличии 4 шт."
       keep: ["9123405678"]
+    - id: "11"
+      form: chat
+      text: "Перезвоните на 912 345-67-89 после шести"
+      mask: [["912 345-67-89", phone]]
+    - id: "12"
+      form: json
+      text: '{"caller": "9264405512", "order_id": "9123405678"}'
+      mask: [["9264405512", phone]]
+      keep: ["9123405678"]
+    - id: "13"
+      form: web
+      text: "OEM 9123405678, кат.номер: 9134500012"
+      keep: ["9123405678", "9134500012"]
+    - id: "14"
+      form: chat
+      text: "тел. 4951234567, спросить Ольгу"
+      mask: [["4951234567", phone]]
+    - id: "15"
+      form: sql
+      # Decision: a mobile-shaped run alone in a cell, with no header in reach, is masked.
+      # It is the shape of a Russian mobile number; a leak is the worse failure.
+      text: "| 9161234567 |"
+      mask: [["9161234567", phone]]
+      decision_open: true
+    - id: "16"
+      form: sql
+      # Limit: a 10-digit run of another shape alone in a cell, with no header in reach,
+      # stays text. It is as likely an order id, a tax id or a part number; only a phone
+      # word or a phone column beside it makes it a phone.
+      text: "| 4951234567 |"
+      mask: [["4951234567", phone]]
+      limit: true
 
 - id: trace-A2-phone-dictated
   section: A
@@ -109,28 +141,39 @@
   inputs:
     - id: "01"
       form: transcript
+      # Limit: said in number words, a phone has no digit shape for a pattern to match.
       text: "— Ваш номер? — Восемь девятьсот двенадцать. — Угу. — Триста сорок пять. — Шестьдесят семь, восемьдесят девять."
       mask: [["Восемь девятьсот двенадцать", phone], ["Триста сорок пять", phone], ["Шестьдесят семь, восемьдесят девять", phone]]
+      limit: true
     - id: "02"
       form: transcript
+      # Limit: digits of one number split over turns; a pattern masking short digit
+      # groups would take prices, quantities and times too.
       text: "— Продиктуйте. — 912. — Дальше 345 67 89."
       mask: [["912", phone], ["345 67 89", phone]]
+      limit: true
     - id: "03"
       form: transcript
       text: "— Номер для связи? — 8912 345 6789."
       mask: [["8912 345 6789", phone]]
     - id: "04"
       form: transcript
+      # Limit: said in number words, a phone has no digit shape for a pattern to match.
       text: "— Плюс семь девятьсот шестнадцать, четыреста восемьдесят два, тридцать один, ноль семь."
       mask: [["Плюс семь девятьсот шестнадцать, четыреста восемьдесят два, тридцать один, ноль семь", phone]]
+      limit: true
     - id: "05"
       form: transcript
+      # Limit: said in number words, a phone has no digit shape for a pattern to match.
       text: "— Записываю: девятьсот три. — Пятьсот семнадцать, двадцать четыре, шестьдесят восемь."
       mask: [["девятьсот три", phone], ["Пятьсот семнадцать, двадцать четыре, шестьдесят восемь", phone]]
+      limit: true
     - id: "09"
       form: transcript
+      # Limit: said in number words, a phone has no digit shape for a pattern to match.
       text: "— Восемь девятьсот двенадцать. — Угу. — Триста сорок пять. — 67. — 89."
       mask: [["Восемь девятьсот двенадцать", phone], ["Триста сорок пять", phone], ["67", phone], ["89", phone]]
+      limit: true
     - id: "06"
       form: transcript
       text: "Вчера было восемь машин, девятьсот рублей за мойку."
@@ -191,6 +234,14 @@
       form: web
       text: "range approx 500 km on one charge"
       keep: ["approx 500 km"]
+    - id: "11"
+      form: json
+      payload: {"commit": "e123ab45", "status": "merged"}
+      keep: ["e123ab45"]
+    - id: "12"
+      form: chat
+      text: "госномер А 123 ВС 77"
+      mask: [["А 123 ВС 77", plate]]
 
 - id: trace-A4-patronymic-beside-name
   section: A
@@ -461,8 +512,11 @@
       mask: [["8 912 345", phone], ["67 89", phone]]
     - id: "03"
       form: transcript
+      # Limit: digits of one number split over turns; a pattern masking short digit
+      # groups would take prices, quantities and times too.
       text: "— 8 912 345. — Угу. — 67 89."
       mask: [["8 912 345", phone], ["67 89", phone]]
+      limit: true
     - id: "04"
       form: transcript
       text: "Да, 912 345 67 89, это мой."
@@ -471,6 +525,10 @@
       form: transcript
       text: "Сумма: 345 руб. 67 коп."
       keep: ["345 руб. 67 коп."]
+    - id: "06"
+      form: transcript
+      text: "Клиент оставил номер 8 912 345 {{tok:+7 912 345-67-89}}"
+      mask: [["8 912 345", phone]]
 
 - id: trace-A17-seven-digit-number
   section: A
@@ -668,6 +726,22 @@
       form: chat
       text: "тел. 812 345 6789"
       mask: [["812 345 6789", phone]]
+    - id: "11"
+      form: web
+      text: '{"price":"5990","oldPrice":"912 345 6789"}'
+      keep: ["912 345 6789"]
+    - id: "12"
+      form: web
+      text: "Производитель MEYLE, номер 029 650 0026"
+      keep: ["029 650 0026"]
+    - id: "13"
+      form: web
+      text: "OE nummer: 340-202-1180"
+      keep: ["340-202-1180"]
+    - id: "14"
+      form: chat
+      text: "звоните 340-202-1180"
+      mask: [["340-202-1180", phone]]
 
 - id: trace-B5-luhn-look-alike
   section: B
@@ -744,6 +818,10 @@
       form: chat
       text: "заказывала на стекло 12.11.25"
       keep: ["12.11.25"]
+    - id: "08"
+      form: chat
+      text: "Петрова, д.р. 03.07.1979, просила перезвонить"
+      mask: [["03.07.1979", date]]
 
 - id: trace-B7-hash-as-iban-or-vin
   section: B
@@ -780,6 +858,18 @@
       form: sql
       text: "| VIN | Z94CT41DBFR123456 |"
       mask: [["Z94CT41DBFR123456", vin]]
+    - id: "08"
+      form: json
+      text: '{"etag": "5D41402ABC4B2A76B", "size": 2048}'
+      keep: ["5D41402ABC4B2A76B"]
+    - id: "09"
+      form: chat
+      text: "машина 1M8GDM9AXKP042788 на подъёмнике"
+      mask: [["1M8GDM9AXKP042788", vin]]
+    - id: "10"
+      form: json
+      text: '{"session_hash": "GB33BUKB20201555555555"}'
+      mask: [["GB33BUKB20201555555555", iban]]
 
 - id: trace-B8-series-not-passport
   section: B
