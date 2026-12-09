@@ -551,6 +551,262 @@
       text: "домашний 3456789"
       mask: [["3456789", phone]]
 
+- id: trace-A18-phone-after-other-words
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "review of the look-alike fix"
+  holds: "A word that names another kind of number counts only when nothing but punctuation or a label word stands between it and the value; a name or another number in between leaves the phone a phone"
+  inputs:
+    - id: "01"
+      form: sql
+      text: "Заказ 12, Петров 912-345-6789"
+      mask: [["912-345-6789", phone]]
+    - id: "02"
+      form: sql
+      text: "Заказ 12, Петров (912) 345-6789"
+      mask: [["(912) 345-6789", phone]]
+    - id: "03"
+      form: chat
+      text: "Цена 4500, Петров 495-123-4567"
+      mask: [["495-123-4567", phone]]
+    - id: "04"
+      form: chat
+      text: "По счету 12: Петров 912 345 6789"
+      mask: [["912 345 6789", phone]]
+    - id: "05"
+      form: web
+      text: "Order 4521 John Smith (212) 555-0199"
+      mask: [["(212) 555-0199", phone]]
+    - id: "06"
+      form: chat
+      text: "Bestellung 4521, Herr Müller 0171 1234567"
+      mask: [["0171 1234567", phone]]
+    - id: "07"
+      form: sql
+      text: "Сумма 5400, клиент Петров 9123456789"
+      mask: [["9123456789", phone]]
+    - id: "08"
+      form: chat
+      text: "по заказу 4521 пишу, 912 345 67 89"
+      mask: [["912 345 67 89", phone]]
+    - id: "09"
+      form: sql
+      text: "Заказ 12, артикул 9123405678"
+      keep: ["9123405678"]
+    - id: "10"
+      form: web
+      text: "OE nummer: 340-202-1180"
+      keep: ["340-202-1180"]
+
+- id: trace-A19-phone-mixed-separators
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "review of the look-alike fix"
+  holds: "A phone written with mixed separators, an eleven-digit mobile with its leading 7 and no plus, and a domestic landline with a 0 are phones without a phone word"
+  inputs:
+    - id: "01"
+      form: sql
+      text: "Петров 495 123 4567"
+      mask: [["495 123 4567", phone]]
+    - id: "02"
+      form: chat
+      text: "495 123-4567"
+      mask: [["495 123-4567", phone]]
+    - id: "03"
+      form: chat
+      text: "495-1234567"
+      mask: [["495-1234567", phone]]
+    - id: "04"
+      form: chat
+      text: "+90 532 123 4567"
+      mask: [["532 123 4567", phone]]
+    - id: "05"
+      form: chat
+      text: "+81 538 810 7873"
+      mask: [["538 810 7873", phone]]
+    - id: "06"
+      form: json
+      payload: {"from": "79123456789", "duration_sec": 61}
+      mask: [["79123456789", phone]]
+    - id: "07"
+      form: chat
+      text: "79123456789"
+      mask: [["79123456789", phone]]
+    - id: "08"
+      form: json
+      payload: {"account_id": "71234567890"}
+      keep: ["71234567890"]
+    - id: "09"
+      form: chat
+      text: "030 1234 5678"
+      mask: [["030 1234 5678", phone]]
+    - id: "10"
+      form: chat
+      text: "Herr Müller 030 12345678"
+      mask: [["030 12345678", phone]]
+    - id: "11"
+      form: chat
+      text: "UK 020 7946 0958"
+      mask: [["020 7946 0958", phone]]
+    - id: "12"
+      form: web
+      text: "артикул 495-1234567"
+      keep: ["495-1234567"]
+
+- id: trace-A20-plate-spaced
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "review of the look-alike fix"
+  holds: "A spaced plate in Cyrillic capitals with its region is a plate on its own; in lowercase it needs a plate word, since «с 100 на 200» has its shape"
+  inputs:
+    - id: "01"
+      form: chat
+      text: "А 123 ВС 77"
+      mask: [["А 123 ВС 77", plate]]
+    - id: "02"
+      form: chat
+      text: "А123 ВС 77"
+      mask: [["А123 ВС 77", plate]]
+    - id: "03"
+      form: chat
+      text: "Камри А 123 ВС 18"
+      mask: [["А 123 ВС 18", plate]]
+    - id: "04"
+      form: chat
+      text: "машина а 123 вс 77"
+      mask: [["а 123 вс 77", plate]]
+    - id: "05"
+      form: chat
+      text: "номер А 123 ВС 77"
+      mask: [["А 123 ВС 77", plate]]
+    - id: "06"
+      form: sql
+      text: "| Петров | Камри | А 123 ВС 77 |"
+      mask: [["А 123 ВС 77", plate]]
+    - id: "07"
+      form: json
+      payload: {"gosnomer": "А 123 ВС 77"}
+      mask: [["А 123 ВС 77", plate]]
+    - id: "08"
+      form: chat
+      # Limit: a spaced plate in lowercase with no plate word stays text; «с 100 на 200»
+      # and «в 300 км 15» have the same shape.
+      text: "Записал Петрова, Камри, х 777 хх 777"
+      mask: [["х 777 хх 777", plate]]
+      limit: true
+    - id: "09"
+      form: chat
+      text: "Ширина с 100 на 200 мм"
+      keep: ["с 100 на 200"]
+
+- id: trace-A21-vin-without-word
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "review of the look-alike fix"
+  holds: "A VIN with no VIN word is a VIN when its check digit is right or when it has a letter no hex digit has and ends in four digits; a hex hash stays text"
+  inputs:
+    - id: "01"
+      form: chat
+      text: "XTA210990Y2765432"
+      mask: [["XTA210990Y2765432", vin]]
+    - id: "02"
+      form: chat
+      text: "Z94CB41AAER123456"
+      mask: [["Z94CB41AAER123456", vin]]
+    - id: "03"
+      form: chat
+      text: "WVWZZZ1KZAW123456"
+      mask: [["WVWZZZ1KZAW123456", vin]]
+    - id: "04"
+      form: chat
+      text: "Камри JTNBF3HK103012345"
+      mask: [["JTNBF3HK103012345", vin]]
+    - id: "05"
+      form: chat
+      text: "Вот данные: XTA210990Y2765432, Веста 2019"
+      mask: [["XTA210990Y2765432", vin]]
+    - id: "06"
+      form: json
+      payload: {"vehicle": {"id": "XTA210990Y2765432"}}
+      mask: [["XTA210990Y2765432", vin]]
+    - id: "07"
+      form: chat
+      text: "xta210990y2765432"
+      mask: [["xta210990y2765432", vin]]
+    - id: "08"
+      form: json
+      payload: {"etag": "5d41402abc4b2a76b"}
+      keep: ["5d41402abc4b2a76b"]
+
+- id: trace-A22-birth-date-abbreviated
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "review of the look-alike fix"
+  holds: "A date beside a short birth word (др, д/р, geb, bday, bdate) is a date of birth; «др» inside a word is not one"
+  inputs:
+    - id: "01"
+      form: chat
+      text: "др 12.03.1985"
+      mask: [["12.03.1985", date]]
+    - id: "02"
+      form: chat
+      text: "ДР: 12.03.1985"
+      mask: [["12.03.1985", date]]
+    - id: "03"
+      form: chat
+      text: "д/р 12.03.1985"
+      mask: [["12.03.1985", date]]
+    - id: "04"
+      form: chat
+      text: "geb 12.03.1985"
+      mask: [["12.03.1985", date]]
+    - id: "05"
+      form: json
+      payload: {"bday": "12.03.1985"}
+      mask: [["12.03.1985", date]]
+    - id: "06"
+      form: json
+      payload: {"name": "Иванов Иван", "bdate": "12.03.1985"}
+      mask: [["12.03.1985", date]]
+    - id: "07"
+      form: chat
+      # Limit: a date straight after a full name, with no birth word, stays text. The
+      # regex layer does not know names, and a date is far more often not a birth date.
+      text: "Иванов Иван Иванович, 12.03.1985"
+      mask: [["12.03.1985", date]]
+      limit: true
+    - id: "08"
+      form: sql
+      # Limit: as above, a name | date table row with no header in reach.
+      text: "| Иванов Иван Иванович | 12.03.1985 |"
+      mask: [["12.03.1985", date]]
+      limit: true
+    - id: "09"
+      form: chat
+      text: "Подрядчик приедет 12.03.2014"
+      keep: ["12.03.2014"]
+
+- id: trace-A23-card-two-groups
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "review of the look-alike fix"
+  holds: "A Luhn-valid card written in two groups is a card without a card word"
+  inputs:
+    - id: "01"
+      form: chat
+      text: "4276 380123456787"
+      mask: [["4276 380123456787", card]]
+    - id: "02"
+      form: chat
+      text: "42763801 23456787"
+      mask: [["42763801 23456787", card]]
+
 # ======================================================================
 # B. Text that is not personal data (must stay readable)
 # ======================================================================
