@@ -30,8 +30,10 @@ from .pii_vault import (
     _SEPARATORS_RE,
     BARE_ID_PATTERN,
     FRESH_NAME_SOURCE,
+    ID_LETTERS,
     NORMALIZE_SEPARATORS,
     PARTIAL_REF_TOKEN_PATTERN,
+    REF_HEADS,
     REF_TOKEN_PATTERN,
     KnownValue,
     KnownValues,
@@ -81,15 +83,56 @@ _LOOSE_FORM = re.compile(
     rf"|(?<![\w#@])(?<!\w[-./:])(?P<lone_digits>{_ID_DIGITS})(?![\w@])(?![-./:]\w)"
 )
 _HEX8_END = re.compile(r"[a-f0-9]{8}\Z")
-# A ``_ref:`` piece left with no id after it.
-_REF_REMNANT = re.compile(rf"[A-Za-z_]{{0,{_HEAD_LETTERS}}}_ref:[a-z0-9_]{{0,11}}", re.IGNORECASE)
-# Between the forms the restore reads, a piece it cannot read: a ``_ref:`` piece, a bare
-# ``ref:`` before an id, or an id glued to other characters (``pe_1a2b3c4dph_…``).
+# Between the forms the restore reads, a piece it cannot read: a ``_ref:`` piece with no
+# id (its head in any letter case), a bare ``ref:`` before an id's start, or an id glued
+# to other characters (``pe_1a2b3c4dph_…``). Which of these is a token's shape is
+# settled by ``_ShapeRule``.
 _GAP_SHAPE = re.compile(
-    rf"(?P<remnant>{_REF_REMNANT.pattern}|(?<![A-Za-z_])ref:[a-z]{{2}}_[a-f0-9]{{1,8}})"
-    rf"|(?P<id>(?:(?<![a-z])|(?<=[a-f0-9]{{8}}))[a-z]{{2}}_{_ID_DIGITS})",
-    re.IGNORECASE,
+    rf"(?P<head>(?i:[a-z_]{{0,{_HEAD_LETTERS}}}_ref:))(?i:[a-z0-9_]{{0,11}})"
+    rf"|(?<![A-Za-z_])ref:(?P<ref_letters>[a-z]{{2}})_[a-f0-9]{{1,8}}"
+    rf"|(?:(?<![A-Za-z])|(?<=[a-f0-9]{{8}}))(?P<letters>[a-z]{{2}})_(?P<digits>{_ID_DIGITS})"
 )
+# Text that is an address or a file name around an id: an email, a URL, a path.
+_ADDRESS_RUN = re.compile(r"(?:://|@)")
+
+
+class _ShapeRule:
+    """What tells a token's shape from an ordinary code that looks like one.
+
+    A token's id is lowercase, its two letters are a category's (``ID_LETTERS``), and a
+    ``…_ref:`` head is the end of a category's own head (``REF_HEADS``: ``ress_ref:`` is
+    a cut ``street_address_ref:``). So ``po_12345678``, ``AB_12345678``, ``booking_ref:``
+    and ``payment_ref:A12`` are text. An id inside an email, a URL or a file name
+    (``pe_1a2b3c4d@example.com``, ``…/p/st_1a2b3c4d``, ``in_20261209.pdf``) is text too.
+    Eight digits this session issued are a shape whatever is written around them.
+    """
+
+    def __init__(self, issued_digits: Callable[[str], bool]) -> None:
+        self.issued = issued_digits
+
+    @staticmethod
+    def real_head(head: str) -> bool:
+        head = head.lower()
+        return any(known.endswith(head) for known in REF_HEADS)
+
+    def an_id(self, text: str, left: int, right: int, letters: str, digits: str) -> bool:
+        if self.issued(digits):
+            return True
+        return letters in ID_LETTERS and not _in_address(text, left, right)
+
+    def a_ref(self, head: str, letters: str | None, digits: str, fits: int) -> bool:
+        if fits > 0 or self.issued(digits) or (letters is not None and letters in ID_LETTERS):
+            return True
+        return head.lower().endswith("_ref:") and self.real_head(head)
+
+
+def _in_address(text: str, left: int, right: int) -> bool:
+    """Whether ``text[left:right]`` sits in an email, a URL, a path or a file name."""
+    before, after = text[left - 1:left], text[right:right + 2]
+    if before in ("/", "@", ".") or after[:1] == "@" or (after[:1] == "." and after[1:2].isalnum()):
+        return True
+    run = re.search(r"\S*\Z", text[max(0, left - 200):left]).group()
+    return bool(_ADDRESS_RUN.search(run))
 
 
 class TokenShape(NamedTuple):
@@ -128,8 +171,8 @@ def _protected_refs(
             yield match, shorthand[token]
 
 
-def _loose_forms(text: str, start: int, end: int, by_id: Callable[..., tuple[str | None, int]]
-                 ) -> Iterator[tuple[int, int, str | None, str, bool]]:
+def _loose_forms(text: str, start: int, end: int, by_id: Callable[..., tuple[str | None, int]],
+                 rule: _ShapeRule) -> Iterator[tuple[int, int, str | None, str, bool]]:
     """The looser token forms in ``text[start:end]``, between whole tokens (see ``_token_forms``)."""
     for match in _LOOSE_FORM.finditer(text, start):
         if match.end() > end:
@@ -144,26 +187,35 @@ def _loose_forms(text: str, start: int, end: int, by_id: Callable[..., tuple[str
                 written = text[left:match.end()]
             category = head[:-len("_ref:")].lower() if head.lower().endswith("_ref:") else None
             raw, fits = by_id(written, letters, match.group("digits"), category)
-            # ``client_ref:…`` or ``ref:st_…`` is a token's shape; ``ref:`` and eight
-            # digits no session issued is ordinary text (a git ref).
-            shape = category is not None or letters is not None or fits > 0
+            # ``client_ref:pe_…``, ``ress_ref:…`` or ``ref:st_…`` is a token's shape;
+            # ``ref:`` or ``commit_ref:`` and eight digits no session issued is ordinary
+            # text (a git ref).
+            shape = rule.a_ref(head, letters, match.group("digits"), fits)
             if raw is None and shape:
                 logger.warning("PII vault: unresolved ref token %s", written)
             yield left, match.end(), raw, "ref", shape
         elif match.group("bare_digits") is not None:
             raw, _ = by_id(written, match.group("bare_letters"), match.group("bare_digits"), None)
-            yield match.start(), match.end(), raw, "id", True
+            yield match.start(), match.end(), raw, "id", rule.an_id(
+                text, match.start(), match.end(), match.group("bare_letters"), match.group("bare_digits"))
         else:
             raw, fits = by_id(written, None, match.group("lone_digits"), None)
             yield match.start(), match.end(), raw, "digits", fits > 0
 
 
-def _remnants(text: str, start: int, end: int) -> Iterator[TokenShape]:
+def _remnants(text: str, start: int, end: int, rule: _ShapeRule) -> Iterator[TokenShape]:
     """The pieces of a token in one gap between the forms the restore reads, the gap read on
     its own: a piece glued to the next token (``person_name_ref:pe_1a2b`` right before
-    it) ends where that token starts. See ``_GAP_SHAPE``."""
+    it) ends where that token starts. See ``_GAP_SHAPE`` and ``_ShapeRule``."""
     for match in _GAP_SHAPE.finditer(text, start, end):
-        yield TokenShape(match.start(), match.end(), match.group(), match.lastgroup)
+        if match.group("head") is not None:
+            if rule.real_head(match.group("head")):
+                yield TokenShape(match.start(), match.end(), match.group(), "remnant")
+        elif match.group("ref_letters") is not None:
+            if match.group("ref_letters") in ID_LETTERS:
+                yield TokenShape(match.start(), match.end(), match.group(), "remnant")
+        elif rule.an_id(text, match.start(), match.end(), match.group("letters"), match.group("digits")):
+            yield TokenShape(match.start(), match.end(), match.group(), "id")
 
 
 def _normalize_input(text: str) -> str:
@@ -710,33 +762,47 @@ class PIIVirtualizer:
         Pass the model's words as written, before the restore: a form the restore turns
         back into a real value is not a shape, and a real value the restore puts in is
         never read, so an email that looks like an id is never reported. Text already
-        restored is read the same way, with nothing to tell a real value from a token: a
-        restored email ``pe_1a2b3c4d@example.com`` is reported as an ``id`` there.
+        restored is read the same way, with nothing to tell a real value from a token; an
+        id inside an email, a URL or a file name is never reported, so a restored email
+        ``pe_1a2b3c4d@example.com`` is not either.
         Nothing is decrypted and the session's last use is not moved.
 
         A shape is a whole token of no id this session holds (another session's token,
         an invented id), any other ``…_ref:`` form the restore cannot resolve, an id
-        alone (``pe_1a2b3c4d``) and a ``_ref:`` piece with no id, in any letter case,
-        also when it is glued to a token (``person_name_ref:pe_1a2b`` right before one,
-        ``address_ref:`` right after one). Eight characters alone,
+        alone (``pe_1a2b3c4d``) and a ``_ref:`` piece with no id, also when it is glued
+        to a token (``person_name_ref:pe_1a2b`` right before one, ``address_ref:`` right
+        after one). Only what the vault writes is a shape (``_ShapeRule``): an id is
+        lowercase with a category's two letters, and a ``_ref:`` head (in any letter case)
+        is the end of a category's own; ``po_12345678``, ``SKU AB_12345678`` and
+        ``booking_ref: 4512`` are text. Eight digits this session issued are a shape in
+        any of these forms. Eight characters alone,
         or after a bare ``ref:``, are a shape only when this session issued them and the
         restore could not pick one id: a commit hash, a UUID's part or a word is text.
         """
         if not text:
             return []
+        issued: set[str] | None = None
+
+        def issued_digits(digits: str) -> bool:
+            nonlocal issued
+            if issued is None:
+                issued = {token[-8:] for token in self._vault.session_tokens(session_scope_key)}
+            return digits in issued
+
+        rule = _ShapeRule(issued_digits)
         shapes = []
         pos = 0
         for left, right, raw, form, shape in self._token_forms(session_scope_key, text, 0, len(text),
-                                                               resolve=False):
-            shapes.extend(_remnants(text, pos, left))
+                                                               resolve=False, rule=rule):
+            shapes.extend(_remnants(text, pos, left, rule))
             if raw is None and shape:
                 shapes.append(TokenShape(left, right, text[left:right], form))
             pos = right
-        shapes.extend(_remnants(text, pos, len(text)))
+        shapes.extend(_remnants(text, pos, len(text), rule))
         return shapes
 
-    def _token_forms(self, scope: str, text: str, start: int, end: int, *, resolve: bool = True
-                     ) -> Iterator[tuple[int, int, str | None, str, bool]]:
+    def _token_forms(self, scope: str, text: str, start: int, end: int, *, resolve: bool = True,
+                     rule: _ShapeRule | None = None) -> Iterator[tuple[int, int, str | None, str, bool]]:
         """Every token form in ``text[start:end]``: its span, its value (None when left as
         written), its form (see :class:`TokenShape`) and whether, left, it is a shape.
 
@@ -770,11 +836,12 @@ class PIIVirtualizer:
                 return None, len(fits)
             return (value(fits[0]) if fits else None), len(fits)
 
+        rule = rule or _ShapeRule(lambda digits: digits in issued_ids())
         pos = start
         for match in REF_TOKEN_PATTERN.finditer(text, start):
             if match.end() > end:
                 break
-            yield from _loose_forms(text, pos, match.start(), by_id)
+            yield from _loose_forms(text, pos, match.start(), by_id, rule)
             ref = match.group()
             if resolve:
                 raw = self._vault.resolve_token(scope, ref)
@@ -788,7 +855,7 @@ class PIIVirtualizer:
                 logger.warning("PII vault: unresolved ref token %s", ref)
             yield match.start(), match.end(), raw, "token", True
             pos = match.end()
-        yield from _loose_forms(text, pos, end, by_id)
+        yield from _loose_forms(text, pos, end, by_id, rule)
 
     def rehydrate_structured(self, session_scope_key: str, payload: Any) -> Any:
         """Recursively rehydrate ref tokens in dicts, lists, and strings."""

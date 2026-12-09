@@ -2117,6 +2117,41 @@
         - {id: tool, where: tool_arg, text: "филиал eet_address_ref:5e1f0a93", unchanged: true}
 
 
+- id: trace-C10d-ordinary-codes-are-not-shapes
+  section: C
+  bucket: tool_fidelity
+  pass: regex
+  re_enacts: "review of plan row T4: a store's write check refused ordinary codes"
+  holds: "token_shapes names only what the vault writes: a lowercase id with a category's two letters, a _ref: head that ends a category's own, and digits this session issued; an order code, an upper-case SKU, a file name, an id in an email or a URL and a field named booking_ref name nothing"
+  seed:
+    - ["[PERSON_NAME]", "Анна Котова"]
+  inputs:
+    - id: "01-codes"
+      form: tool_arg
+      writes:
+        - {id: order, where: tool_arg, text: "заказ po_12345678 отправлен", unchanged: true, shapes: []}
+        - {id: sku, where: tool_arg, text: "SKU AB_12345678, деталь PN_00012345-X", unchanged: true, shapes: []}
+        - {id: order-id, where: tool_arg, text: "ID: OD_20261209_1, SKU: ru_00000001", unchanged: true, shapes: []}
+        - {id: files, where: tool_arg, text: "файлы db_20261209.sql и report_ab_20261209.pdf", unchanged: true, shapes: []}
+        - {id: ids, where: tool_arg, text: "id_123456789 user_id_deadbeef", unchanged: true, shapes: []}
+    - id: "02-addresses"
+      form: tool_arg
+      writes:
+        - {id: url, where: tool_arg, text: "https://shop.example/p/ab_1a2b3c4d", unchanged: true, shapes: []}
+        - {id: email, where: tool_arg, text: "пишите на pe_1a2b3c4d@example.com", unchanged: true, shapes: []}
+    - id: "03-field-names"
+      form: answer
+      writes:
+        - {id: booking, where: answer, text: "booking_ref: 4512, payment_ref:A12", unchanged: true, shapes: []}
+        - {id: capitals, where: answer, text: "VAT_REF: 20 %, cross_ref: see page 2", unchanged: true, shapes: []}
+    - id: "04-twins"
+      form: answer
+      writes:
+        - {id: invented, where: answer, text: "клиент pe_0e0e0e0e записан", unchanged: true, shapes: ["pe_0e0e0e0e"]}
+        - {id: cut-head, where: answer, text: "на ress_ref: записались", unchanged: true, shapes: ["ress_ref:"]}
+        - {id: wrong-category, where: answer, text: "клиент client_ref:st_0e0e0e0e", unchanged: true, shapes: ["client_ref:st_0e0e0e0e"]}
+
+
 - id: trace-C6c-category-ending-in-a-real-one
   section: C
   bucket: tool_fidelity

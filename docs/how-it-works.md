@@ -302,10 +302,22 @@ form the restore leaves (a whole token of no id this session holds, any other
 eight digits only when this session issued them and no one id could be picked).
 A `_ref:` piece glued to a token is reported on its own (`person_name_ref:pe_1a2b`
 right before a token, `address_ref:` right after one), in any letter case, and
-so is an id glued to other characters (`pe_1a2b3c4dph_…`). A
-real value the restore puts in is never read, so an email that looks like an id
-is never reported. Called on text already restored, it cannot tell a real value
-from a token: the email `pe_1a2b3c4d@example.com` is then reported as an `id`.
+so is an id glued to other characters (`pe_1a2b3c4dph_…`).
+
+Only what the vault writes is a shape, because a store that refuses a shape
+refuses a real value the model cannot write any other way. An id is lowercase
+and its two letters are a category's (`ID_LETTERS` in `pii_vault`, built from
+the categories); a `…_ref:` head, in any letter case, is the end of a category's
+own (`REF_HEADS`: `ress_ref:` is a cut `street_address_ref:`). An id inside an
+email, a URL or a file name is text. So an order code `po_12345678`, a SKU
+`AB_12345678`, a file `db_20261209.sql`, `https://shop.example/p/ab_1a2b3c4d`,
+`pe_1a2b3c4d@example.com` and a field `booking_ref: 4512` are never reported.
+Eight digits this session issued are a shape whatever is written around them.
+A real value the restore puts in is never read either. Called on text already
+restored, it cannot tell a real value from a token: a restored `pe_1a2b3c4d`
+standing alone is reported as an `id`. The restore keeps its wider reading: it
+acts only on ids this session issued, so an ordinary code meets it only if its
+eight digits match one by chance.
 It decrypts nothing and does not extend the session. A store that must never
 hold a token can refuse the write when the list is not empty.
 

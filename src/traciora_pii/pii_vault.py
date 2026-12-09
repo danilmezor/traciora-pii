@@ -41,6 +41,17 @@ from .policies.loader import (
 _DEFAULT_REGEX_POLICY = load_multi_regex_policy(["en", "de", "ru"])
 _PLACEHOLDER_TO_PREFIX: dict[str, str] = build_placeholder_to_prefix(_DEFAULT_REGEX_POLICY)
 BARE_ID_PATTERN = re.compile(r"[a-z]{2}_[a-f0-9]{8}")
+
+
+def id_letters(category: str) -> str:
+    """The two letters a token's id starts with for ``category`` (``person_name`` -> ``pe``)."""
+    return re.sub(r"[^a-z]", "", category.lower())[:2].ljust(2, "x")
+
+
+# The letters and the ``<category>_ref:`` heads the vault writes: what tells a token's
+# shape from an ordinary code such as ``po_12345678`` or ``booking_ref:`` (``token_shapes``).
+ID_LETTERS: frozenset[str] = frozenset(id_letters(c) for c in _PLACEHOLDER_TO_PREFIX.values())
+REF_HEADS: frozenset[str] = frozenset(f"{c}_ref:" for c in _PLACEHOLDER_TO_PREFIX.values())
 REF_TOKEN_PATTERN = build_ref_token_pattern(_DEFAULT_REGEX_POLICY)
 PARTIAL_REF_TOKEN_PATTERN = build_partial_ref_token_pattern(_DEFAULT_REGEX_POLICY)
 
@@ -660,7 +671,7 @@ class PIIVaultStore:
 
     def _generate_short_id(self, prefix: str) -> str:
         """Generate a short unique id: 2 letter chars from prefix + 8 hex chars."""
-        prefix_letters = re.sub(r"[^a-z]", "", prefix.lower())[:2].ljust(2, "x")
+        prefix_letters = id_letters(prefix)
         hex_part = secrets.token_hex(4)
         return f"{prefix_letters}_{hex_part}"
 

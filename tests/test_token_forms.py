@@ -153,8 +153,11 @@ def test_token_shapes_reports_what_the_restore_leaves_and_where(vault, scope, pi
 def test_a_restored_value_that_looks_like_an_id_is_never_a_shape_before_the_restore(vault, scope, pii):
     email = vault.get_or_create_token(scope, "[EMAIL]", "pe_5e1f0a93@example.com")
     assert pii.token_shapes(scope, f"write to {email}") == []
-    # After the restore, the same characters are an id's shape: pass the model's text as written.
-    assert [s.form for s in pii.token_shapes(scope, pii.rehydrate_text(scope, f"write to {email}"))] == ["id"]
+    # After the restore the same characters sit in an email, which no token does: still not a shape.
+    # A restored value that looks like an id outside an address is (pass the model's text as written).
+    assert pii.token_shapes(scope, pii.rehydrate_text(scope, f"write to {email}")) == []
+    code = vault.get_or_create_token(scope, "[PERSONAL_ID]", "pe_5e1f0a93")
+    assert [s.form for s in pii.token_shapes(scope, pii.rehydrate_text(scope, f"id {code}"))] == ["id"]
 
 
 def test_a_closed_session_restores_no_loose_form(vault, scope, pii):
@@ -358,3 +361,58 @@ def test_an_id_glued_to_other_characters_is_named(vault, scope, pii):
     assert [s.text for s in pii.token_shapes(scope, f"{nid}ph_1a2b3c4d1500 и ref:pe_1a2b")] == [
         nid, "ph_1a2b3c4d", "ref:pe_1a2b"]
     assert pii.token_shapes(scope, "версия v2_1a2b3c4d, ветка feature/ab-12345678") == []
+
+
+# What a store's write check refuses (``token_shapes``) must be a token's shape, never an ordinary
+# code that looks like one: a refused real value cannot be written again any other way.
+ORDINARY = [
+    "order po_12345678 shipped", "SKU AB_12345678", "part PN_00012345-X", "ID: OD_20261209_1",
+    "SKU: ru_00000001", "dump db_20261209.sql", "report_ab_20261209.pdf", "https://shop.example/p/ab_1a2b3c4d",
+    "id_123456789", "user_id_deadbeef", "booking_ref: 4512", "payment_ref:A12", "VAT_REF:",
+    "cross_ref: see page 2", "write to pe_1a2b3c4d@example.com", "commit_ref:deadbeef", "git ref:1a2b3c4d",
+    "order ORDER_REF: 12345", "set external_ref:abc", "№ ab_12345678", "x_12345678", "ab_cdef0123",
+    "https://shop.example/p/st_1a2b3c4d", "scan in_20261209.pdf", "mailto:pe_1a2b3c4d@example.com",
+]
+
+
+@pytest.mark.parametrize("text", ORDINARY)
+def test_an_ordinary_code_that_looks_like_a_token_is_not_a_shape(vault, scope, pii, text):
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Анна Котова")
+    assert pii.token_shapes(scope, text) == []
+    assert pii.rehydrate_text(scope, text) == text
+
+
+@pytest.mark.parametrize("text, left", [
+    ("клиент pe_0e0e0e0e записан", ["pe_0e0e0e0e"]),
+    ("клиент person_name_ref:pe_0e0e0e0e", ["person_name_ref:pe_0e0e0e0e"]),
+    ("клиент pl_ref:pe_0e0e0e0e", ["pl_ref:pe_0e0e0e0e"]),
+    ("клиент client_ref:st_0e0e0e0e", ["client_ref:st_0e0e0e0e"]),
+    ("на ress_ref:st_0e0e0e0e записались", ["ress_ref:st_0e0e0e0e"]),
+    ("на ress_ref: записались", ["ress_ref:"]),
+    ("звонок PHONE_REF: в девять", ["PHONE_REF:"]),
+    ("ключ ref:pe_0e0e", ["ref:pe_0e0e"]),
+    ("номер pe_0e0e0e0e.", ["pe_0e0e0e0e"]),
+    ("см. https://x.example/a person_name_ref:pe_0e0e0e0e", ["person_name_ref:pe_0e0e0e0e"]),
+])
+def test_twin_a_tokens_broken_form_is_still_a_shape(vault, scope, pii, text, left):
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Анна Котова")
+    assert [s.text for s in pii.token_shapes(scope, text)] == left
+
+
+@pytest.mark.parametrize("written", ["zz_{d}", "ZZ: zz_{d}@example.com", "https://x.example/p/ab_{d}",
+                                     "commit_ref:{d}"])
+def test_eight_digits_this_session_issued_are_a_shape_whatever_is_written_around_them(
+        vault, scope, pii, written):
+    digits = vault.get_or_create_token(scope, "[PERSON_NAME]", "Анна Котова")[-8:]
+    text = written.format(d=digits)
+    restored = pii.rehydrate_text(scope, text)
+    assert pii.token_shapes(scope, text) or "Анна Котова" in restored, (text, restored)
+
+
+def test_the_id_letters_are_the_vaults_own(vault, scope):
+    from traciora_pii.pii_vault import ID_LETTERS, REF_HEADS
+
+    for placeholder in ("[PERSON_NAME]", "[STREET_ADDRESS]", "[PHONE]", "[EMAIL]", "[LICENSE_PLATE]"):
+        token = vault.get_or_create_token(scope, placeholder, f"value {placeholder}")
+        category, ident = token.split("_ref:")
+        assert ident[:2] in ID_LETTERS and f"{category}_ref:" in REF_HEADS
