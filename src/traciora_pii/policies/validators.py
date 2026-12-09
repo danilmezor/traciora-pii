@@ -83,3 +83,72 @@ def snils(value: str) -> bool:
 
 
 register("snils", snils)
+
+
+def phone(value: str) -> bool:
+    """Return ``False`` for a decimal number: digits around one ``.`` or ``,`` and nothing else.
+
+    ``8456.123456`` (an average check) and ``84234.567891`` (a deviation) fit
+    the landline shape; a phone written with dots has more than one, or
+    starts with a 0 that no decimal has (``01910.560270``).
+    """
+    separators = [c for c in value if not c.isdigit()]
+    return separators not in (["."], [","]) or value.lstrip("+(").startswith("0")
+
+
+register("phone", phone)
+
+
+def phone_ten_digits(value: str) -> bool:
+    """A Russian number without +7 or 8: exactly ten digits, and not a decimal."""
+    return phone(value) and sum(c.isdigit() for c in value) == 10
+
+
+register("phone_ten_digits", phone_ten_digits)
+
+
+def iban(value: str) -> bool:
+    """Return ``True`` iff ``value`` is an IBAN whose check digits are right (ISO 13616, mod 97).
+
+    A hash or a URL id in the IBAN shape passes about 1 in 97.
+    """
+    compact = "".join(value.split()).upper()
+    if not 15 <= len(compact) <= 34 or not compact[:2].isalpha() or not compact[2:4].isdigit():
+        return False
+    if not compact.isalnum() or not compact.isascii():
+        return False
+    digits = "".join(str(int(c, 36)) for c in compact[4:] + compact[:4])
+    return int(digits) % 97 == 1
+
+
+register("iban", iban)
+
+
+_VIN_VALUES = {**{str(d): d for d in range(10)},
+               **dict(zip("ABCDEFGH", range(1, 9))), **dict(zip("JKLMN", range(1, 6))),
+               "P": 7, "R": 9, **dict(zip("STUVWXYZ", range(2, 10)))}
+_VIN_WEIGHTS = (8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2)
+
+
+_NOT_HEX = frozenset("GHJKLMNPRSTUVWXYZ")
+
+
+def vin(value: str) -> bool:
+    """Return ``True`` iff the 17-character ``value`` reads as a VIN rather than a hash.
+
+    Either it carries a right check digit (position 9), which North America
+    requires, or it has a letter no hex digit has and ends in four digits, the
+    serial number every maker writes there (XTA210990Y2765432, WVWZZZ1KZAW123456).
+    A hex hash (5D41402ABC4B2A76B) has neither.
+    """
+    value = value.upper()
+    if len(value) != 17 or any(c not in _VIN_VALUES for c in value):
+        return False
+    if value[-4:].isdigit() and any(c in _NOT_HEX for c in value):
+        return True
+    total = sum(_VIN_VALUES[c] * w for c, w in zip(value, _VIN_WEIGHTS))
+    check = total % 11
+    return value[8] == ("X" if check == 10 else str(check))
+
+
+register("vin", vin)

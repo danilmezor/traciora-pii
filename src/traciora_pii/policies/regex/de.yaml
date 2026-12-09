@@ -123,13 +123,17 @@ patterns:
   # — unconditional —
   - name: date
     placeholder: '[DATE]'
-    # Dates of birth only. The year must fall in 1900-2015: customers younger
-    # than ten do not appear in these conversations, and every later date is
-    # an order, appointment or invoice date, not personal data. Revisit the
-    # upper bound yearly. A two-digit year (08/25/80) always reads as a year
-    # inside the window, so it is kept. The lookarounds reject a date-shaped
-    # run inside a longer dotted or dashed number (5.2.0.1234, ORD-2026-0815).
+    # Dates of birth only, so a date needs a birth word near it: a question's
+    # date, a model year or a price list's date is not personal data. The year
+    # must also fall in 1900-2015 (customers younger than ten do not appear in
+    # these conversations); revisit the bound yearly. A two-digit year
+    # (08/25/80) always reads as a year inside the window, so it is kept. The
+    # lookarounds reject a date-shaped run inside a longer dotted or dashed
+    # number (5.2.0.1234, ORD-2026-0815).
     pattern: '(?<![\w./-])(?:\d{1,2}[./-]\d{1,2}[./-](?:19\d{2}|200\d|201[0-5]|\d{2})|(?:19\d{2}|200\d|201[0-5])[./-]\d{1,2}[./-]\d{1,2})(?![\w]|[./-]\d)'
+    keyword_anchors: [рожд, родил, родивш, 'д.р.', 'д. р.', др$, 'д/р', 'г.р.', 'г. р.', born, birth, bday, bdate, dob$, 'd.o.b', geboren, 'geb.', geb$, geburt]
+    keyword_match: word
+
 
   - name: email
     placeholder: '[EMAIL]'
@@ -137,9 +141,32 @@ patterns:
 
   - name: credit_card
     placeholder: '[CARD]'
-    pattern: '\b(?:\d[ -]*?){13,19}\b'
+    # Grouped as a card is printed (4-4-4-4, 4-6-5), one separator throughout.
+    pattern: '(?<![\w.,:/-])(?:\d{4}([ -])\d{4}\1\d{4}\1\d{4}(?:\1\d{1,3})?|\d{4}([ -])\d{6}\2\d{4,5})(?!\w|[.,:/-]\w)'
     validator: luhn
     description: Validated against Luhn checksum to filter long-numeric-run false positives
+
+  - name: credit_card_keyword
+    placeholder: '[CARD]'
+    # Any other grouping, or none, needs a card word: an example id, a decimal
+    # or a barcode passes Luhn about 1 in 10.
+    pattern: '\b(?:\d[ -]*?){13,19}\b'
+    validator: luhn
+    keyword_anchors: [карт, card, visa, mastercard, maestro, amex, оплат, karte, kreditkarte, zahlung, payment, pan$]
+    keyword_match: word
+
+  - name: credit_card_run
+    placeholder: '[CARD]'
+    # Sixteen to nineteen digits in one run or in two groups, standing alone (not glued to an
+    # id or a decimal: kiosk-3:4111111111111111, 1.2345678901234560): a card
+    # by its length and Luhn, unless the word before it names a barcode, an
+    # order or a price. Thirteen to fifteen digits are an EAN's length too.
+    pattern: '(?<![\w.,:/-])(?=(?:\d ?){15,18}\d(?!\d))(?:\d{16,19}|\d{4,8} \d{8,15})(?!\w|[.,:/-]\w)'
+    validator: luhn
+    keyword_anchors: [карт, card, visa, mastercard, maestro, amex, оплат, karte, kreditkarte, zahlung, payment, pan$]
+    keyword_required: false
+    keyword_match: word
+    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, ид$, identifier, идентификатор, article, amount, total]
 
   - name: ip
     placeholder: '[IP]'
@@ -147,7 +174,15 @@ patterns:
 
   - name: iban
     placeholder: '[IBAN]'
-    pattern: '\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b'
+    # The check digits decide: a hash or a URL id in this shape passes 1 in 97.
+    pattern: '\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b'
+    validator: iban
+
+  - name: iban_spaced
+    placeholder: '[IBAN]'
+    # Printed in groups of four: DE89 3704 0044 0532 0130 00.
+    pattern: '\b[A-Z]{2}\d{2}(?: [A-Z0-9]{4})(?: \d{4}){1,6}(?: \d{1,4})?\b'
+    validator: iban
 
   - name: url
     placeholder: '[URL]'
@@ -157,12 +192,43 @@ patterns:
     placeholder: '[PHONE]'
     pattern: '(?<!\d)(?:\+(?:49|43|41)|00(?:49|43|41))[\s.\-]?\(?\d{1,5}\)?[\s.\-]?\d{2,8}(?:[\s.\-]?\d{2,8}){0,3}(?!\d)'
 
+  - name: de_mobile_local
+    placeholder: '[PHONE]'
+    # A mobile number (015x, 016x, 017x) in its domestic form: the shape is
+    # enough, unless the word just before it names a part number or a price.
+    # Not a group inside a longer grouped number (see de_phone_local).
+    pattern: '(?<![\w.,])(?<!\d[\s.\-])01[5-7]\d{1,2}[\s.\-]\d{3,8}(?:[\s.\-]?\d{2,8})?(?![\s.\-]?\d)'
+    validator: phone
+    keyword_anchors: [тел, tel, моб, сотов, звони, звонок, звонк, позвони, перезвони, дозвони, созвони, связи$, свяж, контакт, факс, абонент, whatsapp, ватсап, вотсап, viber, вайбер, 'мой номер', 'с номера', 'на номер', phone, call, mobile, cell, fax, contact, reach, sms, msisdn, hotline, helpline, kontakt, kontaktier, ruf, anruf, rückruf, rückfrage, erreich, melde, unter$, notruf, handy, mobil, festnetz]
+    keyword_required: false
+    keyword_match: word
+    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, ид$, identifier, идентификатор, article, amount, total]
+
+  - name: de_landline
+    placeholder: '[PHONE]'
+    # A domestic landline whose grouping no part number uses: the area code and
+    # one subscriber group of five to eight digits (030 12345678, 02351-27750,
+    # 042.1380457), or two groups of four (030 1234 5678). The shape is enough,
+    # unless the word just before it names a part number or a price.
+    pattern: '(?<![\w.,])(?<!\d[\s.\-])0[2-9]\d{1,3}(?:[\s/.\-]\d{5,8}|\s\d{4}\s\d{4})(?![\s.\-]?\d)'
+    validator: phone
+    keyword_anchors: [тел, tel, моб, сотов, звони, звонок, звонк, позвони, перезвони, дозвони, созвони, связи$, свяж, контакт, факс, абонент, whatsapp, ватсап, вотсап, viber, вайбер, 'мой номер', 'с номера', 'на номер', phone, call, mobile, cell, fax, contact, reach, sms, msisdn, hotline, helpline, kontakt, kontaktier, ruf, anruf, rückruf, rückfrage, erreich, melde, unter$, notruf, handy, mobil, festnetz]
+    keyword_required: false
+    keyword_match: word
+    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, ид$, identifier, идентификатор, article, amount, total]
+
   - name: de_phone_local
     placeholder: '[PHONE]'
     # Not a group inside a longer grouped number: no digit group directly
     # before or after, so SNILS (057-909-793 19) and spaced Steuer-IDs
-    # (52 462 017 834) are not read as phones.
+    # (52 462 017 834) are not read as phones. A landline in its domestic
+    # form has a part number's shape (MEYLE 029 650 0026), so it needs a
+    # phone word: Tel.: 0301 234 5678.
     pattern: '(?<!\d)(?<!\d[\s.\-])0\d{2,4}[\s.\-]\d{3,8}(?:[\s.\-]?\d{2,8})?(?![\s.\-]?\d)'
+    validator: phone
+    keyword_anchors: [тел, tel, моб, сотов, звони, звонок, звонк, позвони, перезвони, дозвони, созвони, связи$, свяж, контакт, факс, абонент, whatsapp, ватсап, вотсап, viber, вайбер, 'мой номер', 'с номера', 'на номер', phone, call, mobile, cell, fax, contact, reach, sms, msisdn, hotline, helpline, kontakt, kontaktier, ruf, anruf, rückruf, rückfrage, erreich, melde, unter$, notruf, handy, mobil, festnetz]
+    keyword_match: word
+    negative_anchors: [артикул, 'арт.', 'кат.', каталог, oem, oe$, sku, mpn, 'part no', 'part number', partnumber, 'p/n', teilenummer, 'teile-nr', artikel, 'art.', 'art-nr', ean$, upc$, gtin, isbn, barcode, штрих, price, preis, цена, цены, цену, стоимост, сумм, итого, заказ$, заказа$, заказу$, заказе$, заказом$, заказы$, заказов$, order, bestell, invoice, rechnung, счет, счёт, накладн, инн$, inn$, кпп$, огрн, ogrn, снилс, бик$, 'р/с', паспорт, passport, полис, договор, трек, tracking, id$, ид$, identifier, идентификатор, article, amount, total]
 
   - name: parenthesized_local_phone
     placeholder: '[PHONE]'
@@ -171,14 +237,19 @@ patterns:
 
   - name: vin
     placeholder: '[VIN]'
-    # ISO 3779: 17-character VIN. Letters I, O, Q excluded by spec.
-    pattern: '\b[A-HJ-NPR-Z0-9]{17}\b'
+    # ISO 3779: 17-character VIN. Letters I, O, Q excluded by spec. Beside a
+    # VIN word, any such run with a letter and a digit.
+    pattern: '\b(?=[A-HJ-NPR-Z0-9]{0,16}\d)(?=[A-HJ-NPR-Z0-9]{0,16}[A-HJ-NPR-Z])[A-HJ-NPR-Z0-9]{17}\b'
+    keyword_anchors: [vin, вин$, кузов, шасси, fin$, fahrgestell, chassis]
+    keyword_match: word
 
-  # German Kfz-Kennzeichen: 1-3 letter city code + sep + 1-2 letters +
-  # sep + 1-4 digits (e.g. BI-DS 4953, BO RR2337, A VE 2742, BI-PQ-3441).
-  # Keyword-anchored to `Kennzeichen` / `Nummernschild` / `amtliches
-  # Kennzeichen` and the EN cognate `plate` (cross-language fallback)
-  # so the broad shape doesn't false-positive on random uppercase pairs.
+  - name: vin_checked
+    placeholder: '[VIN]'
+    # Without a VIN word: a right check digit (position 9), or a letter no hex
+    # digit has and four final digits, the maker's serial. A hex hash has
+    # neither and passes the check digit about 1 in 11.
+    pattern: '\b(?=[A-HJ-NPR-Z0-9]{0,16}\d)(?=[A-HJ-NPR-Z0-9]{0,16}[A-HJ-NPR-Z])[A-HJ-NPR-Z0-9]{17}\b'
+    validator: vin
   - name: de_plate
     placeholder: '[LICENSE_PLATE]'
     pattern: '\b[A-ZÄÖÜ]{1,3}[ -][A-Z]{1,2}[ -]?\d{1,4}\b'

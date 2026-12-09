@@ -506,7 +506,7 @@ def test_second_pass_batch_and_scalar_only_read_regex_prepared_inputs(vault, sco
     assert pii.rehydrate_structured(scope, safe) == payload
 
 
-@pytest.mark.parametrize("phone", ["030 55501234", "+7 495 555-01-23", "+1 (202) 555-0123"])
+@pytest.mark.parametrize("phone", ["030 55501234", "0151 55501234", "+7 495 555-01-23", "+1 (202) 555-0123"])
 @pytest.mark.parametrize("where", ["before", "after", "between"])
 def test_phone_next_to_uuid_round_trips(vault, scope, phone, where):
     from traciora_pii.config import PIIConfig
@@ -519,6 +519,17 @@ def test_phone_next_to_uuid_round_trips(vault, scope, phone, where):
     pii = PIIVirtualizer(vault, config=config)
     masked = pii.anonymize_text(scope, source)
     assert REF_TOKEN_PATTERN.sub("[PHONE]", masked) == before + "[PHONE]" + after
+    assert pii.rehydrate_text(scope, masked) == source
+
+
+def test_landline_after_its_word_next_to_uuid_round_trips(vault, scope):
+    from traciora_pii.config import PIIConfig
+
+    source = "Tel. 030 55501234" + "12345678-cafe-4abc-8312-123456789012"
+    config = PIIConfig().with_overrides({"detector": {"regex_policies": ["de", "ru", "en"]}})
+    pii = PIIVirtualizer(vault, config=config)
+    masked = pii.anonymize_text(scope, source)
+    assert REF_TOKEN_PATTERN.sub("[PHONE]", masked) == "Tel. [PHONE]12345678-cafe-4abc-8312-123456789012"
     assert pii.rehydrate_text(scope, masked) == source
 
 
@@ -558,3 +569,37 @@ def test_known_phone_token_beside_uuid_preserves_both(vault, scope, monkeypatch)
     safe = pii.anonymize_text(scope, phone + identifier)
     assert safe == token + identifier
     assert pii.rehydrate_text(scope, safe) == phone + identifier
+
+
+def test_structured_values_are_read_with_their_field_names(vault, scope):
+    from traciora_pii.config import PIIConfig
+
+    payload = {"rows": [{"order_id": "9123405678", "phone": "4951234567", "orderDate": "12.03.25",
+                         "birthDate": "1985-03-12", "oldPrice": "812 345 6789"}],
+               "phones": ["8124567890"], "meta": {"note": "с 100 на 200"}}
+    config = PIIConfig().with_overrides({"detector": {"regex_policies": ["ru", "en", "de"]}})
+    pii = PIIVirtualizer(vault, config=config)
+    masked = pii.anonymize_structured(scope, payload)
+    row = masked["rows"][0]
+    assert set(row) == set(payload["rows"][0])
+    assert row["order_id"] == "9123405678" and row["orderDate"] == "12.03.25"
+    assert row["oldPrice"] == "812 345 6789" and masked["meta"] == {"note": "с 100 на 200"}
+    assert REF_TOKEN_PATTERN.fullmatch(row["phone"]) and REF_TOKEN_PATTERN.fullmatch(row["birthDate"])
+    assert REF_TOKEN_PATTERN.fullmatch(masked["phones"][0])
+    assert pii.rehydrate_structured(scope, masked) == payload
+
+
+def test_a_table_restores_byte_for_byte_and_keeps_its_header(vault, scope):
+    from traciora_pii.config import PIIConfig
+
+    source = ("Columns:\n- order_id\n- phone\n- birth_date\n\nRows (2)\n\n"
+              "| order_id | phone | birth_date |\n|:---|---:|:---:|\n"
+              "| 9123405678 |  4951234567  | 1985-03-12 |\n|  | 8124567890 | 12.03.85 |")
+    config = PIIConfig().with_overrides({"detector": {"regex_policies": ["ru", "en", "de"]}})
+    pii = PIIVirtualizer(vault, config=config)
+    masked = pii.anonymize_text(scope, source)
+    lines = masked.split("\n")
+    assert lines[:8] == source.split("\n")[:8]
+    assert "9123405678" in masked and "4951234567" not in masked and "1985-03-12" not in masked
+    assert [line.count("|") for line in lines] == [line.count("|") for line in source.split("\n")]
+    assert pii.rehydrate_text(scope, masked) == source

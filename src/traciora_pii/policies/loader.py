@@ -20,7 +20,7 @@ from pathlib import Path
 
 import yaml
 
-from ..pii import PIIDetector
+from ..pii import PIIDetector, word_anchor_pattern
 from . import validators
 from .schemas import OPFPolicy, RegexPolicy, validate_opf_against_regex
 
@@ -167,6 +167,11 @@ def compile_regex_policy(policy: RegexPolicy) -> list[PIIDetector]:
                 keywords=tuple(k.lower() for k in pat.keyword_anchors),
                 lookaround_chars=max(1, pat.lookaround_chars),
                 validator=validator_fn,
+                keyword_required=pat.keyword_required,
+                keyword_re=(word_anchor_pattern(pat.keyword_anchors)
+                            if pat.keyword_match == "word" else None),
+                negative_re=word_anchor_pattern(pat.negative_anchors),
+                negative_chars=max(1, pat.negative_chars),
             )
         )
     return detectors
