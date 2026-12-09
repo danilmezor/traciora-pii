@@ -9,7 +9,7 @@
 # A case id carries the letter and number of the coordinator's list
 # (scratch eval-cases.md): A personal data that reached the provider, B text
 # that is not personal data, C tokens after they were made.
-# A18 to A24 and B23 come from the review of the look-alike fix of the regex policies.
+# A18 to A25 and B23 come from the review of the look-alike fix of the regex policies.
 #
 # A case:
 #   section:  A | B | C
@@ -869,6 +869,47 @@
       payload: {"rows": [{"order_id": "9123405678", "phone": "9264405512"}]}
       mask: [["9264405512", phone]]
       keep: ["9123405678"]
+
+- id: trace-A25-table-header-as-context
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "review of the look-alike fix, query results rendered as a table"
+  holds: "Each cell of a markdown table is read with its header cell as the key, as a structured value is with its field's name: a phone, birth or plate header makes a cell one; a cell's own phone word still counts"
+  inputs:
+    - id: "01"
+      form: sql
+      text: "Query ID: q_0001\n\nColumns:\n- order_id\n- article\n- oem\n- price\n- amount\n- order_date\n- created_at\n- value\n- comment\n- phone\n- birth_date\n- plate\n- note\n\nRows (1)\n\n| order_id | article | oem | price | amount | order_date | created_at | value | comment | phone | birth_date | plate | note |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n| 9123405678 | 9134500012 | 9161234567 | 9175554433 | 9187776655 | 12.03.25 | 12.03.2014 | 9264405512 | тел. 4812345678 | 4951234567 | 1985-03-12 | а 123 вс 77 | с 100 на 200 |"
+      mask: [["9264405512", phone], ["4812345678", phone], ["4951234567", phone], ["1985-03-12", date], ["а 123 вс 77", plate]]
+      keep: ["9123405678", "9134500012", "9161234567", "9175554433", "9187776655", "12.03.25", "12.03.2014", "с 100 на 200"]
+    - id: "02"
+      form: sql
+      text: "Columns:\n- артикул\n- цена\n- сумма\n- телефон\n- Дата рождения\n- caller\n\nRows (1)\n\n| артикул | цена | сумма | телефон | Дата рождения | caller |\n|---|---|---|---|---|---|\n| 9123405678 | 9161234567 | 9175554433 | 4951234567 | 12.03.1985 | 8124567890 |"
+      mask: [["4951234567", phone], ["12.03.1985", date], ["8124567890", phone]]
+      keep: ["9123405678", "9161234567", "9175554433"]
+    - id: "03"
+      form: sql
+      # The header and the cell disagree: a part-number header keeps a bare run text,
+      # a phone word inside the cell makes it a phone.
+      text: "| article | qty |\n|---|---|\n| тел. 4951234567 | 1 |\n| 9123405678 | 2 |"
+      mask: [["4951234567", phone]]
+      keep: ["9123405678"]
+    - id: "04"
+      form: sql
+      # Prose with a phone word before the table does not reach its cells.
+      text: "Перезвоните клиенту по заказу.\n\n| order_id | qty |\n|---|---|\n| 9123405678 | 2 |"
+      keep: ["9123405678"]
+    - id: "05"
+      form: sql
+      # Two tables: each cell takes its own table's header.
+      text: "| phone |\n|---|\n| 4951234567 |\n\n| order_id |\n|---|\n| 9134500012 |"
+      mask: [["4951234567", phone]]
+      keep: ["9134500012"]
+    - id: "06"
+      form: sql
+      # An empty cell and a cell under a neutral header.
+      text: "| phone | note |\n|---|---|\n|  | 4951234567 |"
+      keep: ["4951234567"]
 
 # ======================================================================
 # B. Text that is not personal data (must stay readable)
