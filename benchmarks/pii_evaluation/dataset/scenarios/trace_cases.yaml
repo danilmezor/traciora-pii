@@ -2292,6 +2292,35 @@
         - {id: wrong-category, where: answer, text: "клиент client_ref:st_0e0e0e0e", unchanged: true, shapes: ["client_ref:st_0e0e0e0e"]}
 
 
+- id: trace-C10e-identifiers-and-dates-are-not-shapes
+  section: C
+  bucket: tool_fidelity
+  pass: regex
+  re_enacts: "second review of plan row T4: a store's write check still refused a longer identifier, a Windows path and a date-shaped code"
+  holds: "an id is a shape only as a whole word, and eight decimal digits no session issued are a date or a counter, not an id; a token at a sentence end, in brackets, in bold, in a table cell or glued to the next token is still named"
+  seed:
+    - ["[PERSON_NAME]", "Анна Котова"]
+  inputs:
+    - id: "01-identifiers"
+      form: tool_arg
+      writes:
+        - {id: longer, where: tool_arg, text: "in_202612091234 st_1a2b3c4d_v2 backup_st_1a2b3c4d", unchanged: true, shapes: []}
+        - {id: windows-path, where: tool_arg, text: "C:\\exports\\da_1a2b3c4d\\report.csv", unchanged: true, shapes: []}
+    - id: "02-dates"
+      form: tool_arg
+      writes:
+        - {id: shell, where: tool_arg, text: "cp a.csv st_20261209", unchanged: true, shapes: []}
+        - {id: sql, where: tool_arg, text: "INSERT INTO t VALUES ('in_20261209', 'st_00012345');", unchanged: true, shapes: []}
+        - {id: table, where: answer, text: "| код | st_00012345 |", unchanged: true, shapes: []}
+    - id: "03-twins"
+      form: answer
+      writes:
+        - {id: bold, where: answer, text: "клиент **pe_0e0e0e0e** записан", unchanged: true, shapes: ["pe_0e0e0e0e"]}
+        - {id: cell, where: answer, text: "| клиент | pe_0e0e0e0e |", unchanged: true, shapes: ["pe_0e0e0e0e"]}
+        - {id: glued, where: answer, text: "клиенты pe_0e0e0e0eph_0e0e0e0e.", unchanged: true, shapes: ["pe_0e0e0e0e", "ph_0e0e0e0e"]}
+        - {id: after-address, where: tool_arg, text: "a@b.example|pe_0e0e0e0e", unchanged: true, shapes: ["pe_0e0e0e0e"]}
+
+
 - id: trace-C6c-category-ending-in-a-real-one
   section: C
   bucket: tool_fidelity
