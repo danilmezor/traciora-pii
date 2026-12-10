@@ -11,7 +11,7 @@ import secrets
 import unicodedata
 import weakref
 from collections.abc import Callable, Iterable, Iterator
-from functools import partial
+from functools import lru_cache, partial
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from ._detector_common import (
@@ -1307,10 +1307,27 @@ def _exempt_pattern(values: Callable[[], Iterable[str]] | None) -> re.Pattern | 
 
     A Russian phone is exempt by its digits, in any format they are written in: «8 (912)
     345-67-89», «+7 912 345 67 89» and «89123456789» are one number. A number that differs
-    in any digit, or runs on into more digits, is another number and stays masked."""
+    in any digit, or runs on into more digits, is another number and stays masked.
+
+    The values are read on every call, so a change to them takes effect on the next one.
+    The pattern is built once per exact set of values: several hundred of them cost tens
+    of milliseconds to compile, and every anonymize call needs it."""
     if values is None:
         return None
-    names = sorted(filter(None, {_normalize_input(value) for value in values()}), key=len, reverse=True)
+    return _exempt_pattern_for(frozenset(values()))
+
+
+# Patterns for the last few exempt sets, shared by every virtualizer in the process:
+# sessions of one business share one set, and a set that changes leaves a stale entry
+# that ages out. lru_cache keeps itself consistent across threads; two threads that miss
+# at once may both compile, and either result is the same pattern. The values are the
+# business's own, not personal data, so holding them here keeps nothing of a session.
+_EXEMPT_CACHE_SIZE = 32
+
+
+@lru_cache(maxsize=_EXEMPT_CACHE_SIZE)
+def _exempt_pattern_for(values: frozenset[str]) -> re.Pattern | None:
+    names = sorted(filter(None, {_normalize_input(value) for value in values}), key=len, reverse=True)
     if not names:
         return None
     phones = sorted({_exempt_phone(key) for key in map(_phone_digits_key, names) if key is not None})
