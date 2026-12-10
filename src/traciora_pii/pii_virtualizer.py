@@ -94,6 +94,11 @@ _GAP_SHAPE = re.compile(
 )
 # Text that is an address or a file name around an id: an email, a URL, a path.
 _ADDRESS_RUN = re.compile(r"(?:://|@)")
+# A token's id stands as a whole word. Glued to it on the left, only a token's own eight digits
+# (``pe_1a2b3c4dph_…``); on the right, only the start of another token or of a cut head
+# (``…ph_1a2b``, ``…ress_ref:``).
+_TOKEN_BEFORE = re.compile(r"[A-Za-z]{2}_[A-Fa-f0-9]{8}\Z")
+_TOKEN_AFTER = re.compile(r"[a-z]{2}_[a-f0-9]|(?i:[a-z_]{0,30}ref:)")
 
 
 class _ShapeRule:
@@ -103,7 +108,11 @@ class _ShapeRule:
     ``…_ref:`` head is the end of a category's own head (``REF_HEADS``: ``ress_ref:`` is
     a cut ``street_address_ref:``). So ``po_12345678``, ``AB_12345678``, ``booking_ref:``
     and ``payment_ref:A12`` are text. An id inside an email, a URL or a file name
-    (``pe_1a2b3c4d@example.com``, ``…/p/st_1a2b3c4d``, ``in_20261209.pdf``) is text too.
+    (``pe_1a2b3c4d@example.com``, ``…/p/st_1a2b3c4d``, ``in_20261209.pdf``) is text too,
+    and so is one that is not a whole word (``backup_st_1a2b3c4d``, ``st_1a2b3c4d_v2``,
+    ``C:\\exports\\da_1a2b3c4d``). Eight decimal digits no session issued are a date or
+    a counter (``st_20261209``), not an id: about 2.3% of ids are all decimal, and such a
+    token of another session is left as written and not reported.
     Eight digits this session issued are a shape whatever is written around them.
     """
 
@@ -120,12 +129,23 @@ class _ShapeRule:
         # start); an id no session issued is a shape only as the vault writes it, lowercase.
         if self.issued(digits.lower()):
             return True
-        return letters in ID_LETTERS and digits == digits.lower() and not _in_address(text, left, right)
+        if digits.isdigit():
+            return False
+        return (letters in ID_LETTERS and digits == digits.lower() and _whole_word(text, left, right)
+                and not _in_address(text, left, right))
 
     def a_ref(self, head: str, letters: str | None, digits: str, fits: int) -> bool:
         if fits > 0 or self.issued(digits) or (letters is not None and letters in ID_LETTERS):
             return True
         return head.lower().endswith("_ref:") and self.real_head(head)
+
+
+def _whole_word(text: str, left: int, right: int) -> bool:
+    """Whether the id ``text[left:right]`` stands as a word of its own (see ``_TOKEN_BEFORE``)."""
+    before, after = text[left - 1:left], text[right:right + 1]
+    if before and (before.isalnum() or before in "_\\/") and not _TOKEN_BEFORE.search(text, max(0, left - 11), left):
+        return False
+    return not (after and (after.isalnum() or after == "_") and not _TOKEN_AFTER.match(text, right))
 
 
 def _in_address(text: str, left: int, right: int) -> bool:
@@ -135,7 +155,7 @@ def _in_address(text: str, left: int, right: int) -> bool:
         return True
     # The run of characters the id sits in, cut at spaces and at the punctuation that separates
     # values (a JSON field, a list, a quote), so an address earlier in a run hides nothing.
-    run = re.search(r"[^\s\"'<>(){}\[\],;]*\Z", text[max(0, left - 200):left]).group()
+    run = re.search(r"[^\s\"'<>(){}\[\],;|]*\Z", text[max(0, left - 200):left]).group()
     return bool(_ADDRESS_RUN.search(run))
 
 

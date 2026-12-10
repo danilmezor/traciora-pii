@@ -358,8 +358,10 @@ def test_a_name_overlapping_an_exempt_phone_keeps_its_own_token(vault, scope):
 def test_an_id_glued_to_other_characters_is_named(vault, scope, pii):
     name = vault.get_or_create_token(scope, "[PERSON_NAME]", "Анна Котова")
     nid = name.split(":")[1]
-    assert [s.text for s in pii.token_shapes(scope, f"{nid}ph_1a2b3c4d1500 и ref:pe_1a2b")] == [
+    assert [s.text for s in pii.token_shapes(scope, f"{nid}ph_1a2b3c4d и ref:pe_1a2b")] == [
         nid, "ph_1a2b3c4d", "ref:pe_1a2b"]
+    # Digits glued after an id no session issued make a longer identifier, as in in_202612091234.
+    assert [s.text for s in pii.token_shapes(scope, f"{nid}ph_1a2b3c4d1500")] == [nid]
     assert pii.token_shapes(scope, "версия v2_1a2b3c4d, ветка feature/ab-12345678") == []
 
 
@@ -373,6 +375,14 @@ ORDINARY = [
     "order ORDER_REF: 12345", "set external_ref:abc", "№ ab_12345678", "x_12345678", "ab_cdef0123",
     "https://shop.example/p/st_1a2b3c4d", "scan in_20261209.pdf", "mailto:pe_1a2b3c4d@example.com",
     "PE_0E0E0E0E", "pe_0E0E0E0E", '{"site":"https://a.example/p/pe_0e0e0e0e"}',
+    # Not a whole word: a longer identifier, a file name's part, a Windows path.
+    "in_202612091234", "st_20261209_v2", "backup_st_20261209", "in_1a2b3c4d99", "st_1a2b3c4d_v2",
+    "backup_st_1a2b3c4d", r"C:\exports\da_20261209\report.csv", r"C:\exports\da_1a2b3c4d\report.csv",
+    r"C:\My Files\ba_20261209",
+    # Eight decimal digits no session issued: a date, a counter, a code.
+    "cp a.csv st_20261209", "INSERT INTO t VALUES ('in_20261209', 'st_00012345');", "| code | st_00012345 |",
+    'cat <<EOF > /data/out/a.json {"id": "se_00000001", "u": "ca_12345678"} EOF', "x=st_20261209",
+    "#st_20261209", "@st_20261209 hi", "order-st_20261209", "'st_20261209'", "st_20261209:00",
 ]
 
 
@@ -396,6 +406,13 @@ def test_an_ordinary_code_that_looks_like_a_token_is_not_a_shape(vault, scope, p
     ("см. https://x.example/a person_name_ref:pe_0e0e0e0e", ["person_name_ref:pe_0e0e0e0e"]),
     ('{"email":"a@b.example","client":"pe_0e0e0e0e"}', ["pe_0e0e0e0e"]),
     ("https://a.example,pe_0e0e0e0e", ["pe_0e0e0e0e"]),
+    ("a@b.example|pe_0e0e0e0e", ["pe_0e0e0e0e"]),
+    ("клиенты pe_0e0e0e0eph_0e0e0e0e", ["pe_0e0e0e0e", "ph_0e0e0e0e"]),
+    ("клиент pe_0e0e0e0eress_ref: записан", ["pe_0e0e0e0e", "ress_ref:"]),
+    ("клиент (pe_0e0e0e0e) записан", ["pe_0e0e0e0e"]),
+    ("клиент **pe_0e0e0e0e** записан", ["pe_0e0e0e0e"]),
+    ("| клиент | pe_0e0e0e0e |", ["pe_0e0e0e0e"]),
+    ("клиент: pe_0e0e0e0e, телефон: ph_0e0e0e0e!", ["pe_0e0e0e0e", "ph_0e0e0e0e"]),
 ])
 def test_twin_a_tokens_broken_form_is_still_a_shape(vault, scope, pii, text, left):
     vault.get_or_create_token(scope, "[PERSON_NAME]", "Анна Котова")
@@ -411,6 +428,19 @@ def test_eight_digits_this_session_issued_are_a_shape_whatever_is_written_around
     never stored as written."""
     digits = vault.get_or_create_token(scope, "[PERSON_NAME]", "Анна Котова")[-8:]
     text = written.format(d=digits, D=digits.upper())
+    restored = pii.rehydrate_text(scope, text)
+    assert pii.token_shapes(scope, text) or "Анна Котова" in restored, (text, restored)
+
+
+@pytest.mark.parametrize("written", ["pe_{d}", "PE_{d}", "st_{d}", "| {d} |", "backup_pe_{d}", "pe_{d}_v2",
+                                     "cp a.csv pe_{d}", "('pe_{d}')"])
+def test_an_issued_id_of_decimal_digits_is_a_shape_in_any_form(vault, scope, pii, monkeypatch, written):
+    """Eight decimal digits no session issued are text (a date); the same digits issued are a token's."""
+    import traciora_pii.pii_vault as vault_module
+
+    monkeypatch.setattr(vault_module.secrets, "token_hex", lambda n: "20261209")
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Анна Котова")       # person_name_ref:pe_20261209
+    text = written.format(d="20261209")
     restored = pii.rehydrate_text(scope, text)
     assert pii.token_shapes(scope, text) or "Анна Котова" in restored, (text, restored)
 
