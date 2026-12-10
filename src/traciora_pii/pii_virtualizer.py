@@ -1470,9 +1470,14 @@ def _reads_as_a_name_part(word: str) -> bool:
     from ._detector_common import _get_morph
 
     morph = _get_morph()
+    # Dictionary words only: guessing an unknown word's readings is slow and reads many
+    # words as surnames.
     if morph is None:
         return False
-    return any({"Name", "Patr", "Surn"} & set(parse.tag.grammemes) for parse in morph.parse(word))
+    # A double first name reads by either half («Роза-Мария»).
+    return any(morph.word_is_known(piece.lower())
+               and any({"Name", "Patr", "Surn"} & set(parse.tag.grammemes) for parse in morph.parse(piece))
+               for piece in word.split("-") if piece)
 
 
 class _KnownValueMatcher:
