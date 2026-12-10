@@ -201,6 +201,8 @@ NEAR = [
     "| Модель | Марка |\n|---|---|\n| Роза | Петрова |",
     "Р. «Петрова»",
     "«Роза» Р.",
+    "клиентка «Петрова» просила перезвонить",
+    "Имя «Роза».",
 ]
 
 
@@ -223,6 +225,8 @@ def test_a_learned_word_with_another_name_near_it_keeps_the_mask(vault, scope, t
     {"services": ["Петрова", "Роза", "15:00"]},
     {"исполнитель услуги": "Роза"},
     {"service_assignee": "Роза"},
+    {"service_note": "Роза"},
+    {"make_appointment_for": "Роза"},
 ])
 def test_a_learned_word_in_a_field_with_another_name_near_or_a_person_key_keeps_the_mask(vault, scope, payload):
     vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")

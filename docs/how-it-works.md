@@ -227,7 +227,9 @@ names a thing, not a person.
   variety, service, title, sku, товар, наименование, название, модель, марка,
   сорт, услуга, позиция, номенклатура, in any case form. A person word in the
   same key wins: name, first, last, client, customer, contact, имя, фамилия,
-  отчество, фио, клиент, контакт and the like. So `{"product": "Роза"}` and a
+  отчество, фио, клиент, контакт and the like. The thing word must be the
+  key's head: the first word of a Russian key («Наименование товара»), the last
+  of any other (`item_title`); `service_note` names no thing. So `{"product": "Роза"}` and a
   «Роза» cell under «Наименование товара» stay text; `{"product_name":
   "Роза"}` and a cell under «Клиент» are masked.
 - **Alone between quote marks.** «Роза», "Роза", „Rosa“, “Rosa”: the one word
@@ -242,7 +244,8 @@ means the same table cell and the row's other cells, except those under a
 person's header; outside a table, 80 characters either way across any
 separator («фамилия «Петрова», имя «Роза»», `"Петрова","Роза"`); in a list, the
 list's other items (`{"product": ["Петрова", "Роза"]}`). Nor beside an initial
-(«Р. «Петрова»»). Repeats of the same word do not count. A full name learned
+(«Р. «Петрова»»), nor right after a person word («клиентка «Петрова»», «имя
+Роза»). Repeats of the same word do not count. A full name learned
 whole is matched before its words, so a first name learned alone never takes
 its front. A word learned as a street before it was learned as a person stays
 the street's. The name pass, where it runs, still reads the text as before: a

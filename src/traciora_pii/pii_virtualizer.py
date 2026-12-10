@@ -1597,10 +1597,12 @@ class _KnownValueMatcher:
             return False
         if near and self._holds_another_name(near, 0, len(near), own, (0, 0)):
             return False
-        if start and end < len(text) and text[end] in _QUOTE_PAIRS.get(text[start - 1], ""):
-            return True
-        if _THING_WORD_BEFORE_RE.search(text, max(0, start - 40), start):
-            return True
+        person_before = _WORD_BEFORE_RE.search(text, max(0, start - 40), start)
+        if not (person_before and _PERSON_KEY_WORD_RE.fullmatch(person_before.group(1).lower())):
+            if start and end < len(text) and text[end] in _QUOTE_PAIRS.get(text[start - 1], ""):
+                return True
+            if _THING_WORD_BEFORE_RE.search(text, max(0, start - 40), start):
+                return True
         if cell is not None:
             return _thing_key(cell[2])
         return key is not None and _thing_key(key)
@@ -1625,6 +1627,9 @@ class _KnownValueMatcher:
 # A word quoted alone names a thing: «Роза», "Роза", „Rosa“, “Rosa”.
 _PERSON_TOKEN_ANY_RE = re.compile(r"person_name_ref:[a-z]{2}_[0-9a-f]{8}")
 _QUOTE_PAIRS = {"«": "»", '"': '"', "„": "“”", "“": "”"}
+# The word right before, with only spaces or quote marks between: a person word there
+# («клиентка «Петрова»», «имя Роза») cancels the quote and the thing-word readings.
+_WORD_BEFORE_RE = re.compile(r"(?<![\w-])([^\W\d_]+)[ \u00a0\"«»„“”]+$")
 # An initial beside a name: «Петрова Р.И.», «Р. Петрова».
 _INITIAL_AFTER_RE = re.compile(r"[\"«»„“”]?[ \u00a0]+[\"«»„“”]?[A-ZА-ЯЁ]\.")
 _INITIAL_BEFORE_RE = re.compile(r"(?<![\w-])[A-ZА-ЯЁ]\.[\"«»„“”]?[ \u00a0]*[\"«»„“”]?$")
@@ -1680,8 +1685,14 @@ def _person_key(key: str) -> bool:
 
 
 def _thing_key(key: str) -> bool:
-    return (any(_THING_KEY_WORD_RE.fullmatch(word) for word in key_words(key).lower().split())
-            and not _person_key(key))
+    """A key whose head word names a thing and that holds no person word. The head is
+    the first word of a Russian key («Наименование товара») and the last of any other
+    (``item_title``): ``service_note`` and ``make_appointment_for`` name no thing."""
+    words = key_words(key).lower().split()
+    if not words or _person_key(key):
+        return False
+    head = words[0] if _CYRILLIC_RE.search(key) else words[-1]
+    return bool(_THING_KEY_WORD_RE.fullmatch(head))
 
 
 class StreamingRefRehydrator:
