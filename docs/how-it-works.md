@@ -238,21 +238,20 @@ names a thing, not a person.
   spaces between: «сорт Роза», «модели Камри», "model Solaris". "make" and
   "title" are left out here: they are verbs too.
 
-Never when another name is near the word: another learned name, a word of a
-full name the session holds, or a person's token the name pass placed. Near
-means the same table cell and the row's other cells, except those under a
-person's header; outside a table, 80 characters either way across any
-separator («фамилия «Петрова», имя «Роза»», `"Петрова","Роза"`); in a list, the
-list's other items (`{"product": ["Петрова", "Роза"]}`). Nor beside an initial
-(«Р. «Петрова»»), nor right after a person word («клиентка «Петрова»», «имя
-Роза»). Repeats of the same word do not count. A full name learned
-whole is matched before its words, so a first name learned alone never takes
-its front. A word learned as a street before it was learned as a person stays
-the street's. The name pass, where it runs, still reads the text as before: a
-quoted «Роза» it marks as a person gets her token.
+Only when that word is the one learned name word in the whole input: the
+string given to one call, or every string of one structure, nested lists,
+records and rows included. Another one-word name the session learned as a
+person, a word of a full name it holds, a person's token, or a person the name
+pass finds under another name, anywhere in the input, and every mask stays as
+before. Repeats of the same word count once. So this pass sends something other
+than a token only for an input holding a single learned name word, and a full
+name is never sent whole, whatever the layout.
 
-Accepted by design: a record's `product` field holding the word while its
-`client` field holds another learned name; the client field stays masked.
+Within such an input the context must still say "thing": never beside an
+initial («Р. «Петрова»»), nor right after a person word («клиентка
+«Петрова»»). A full name learned whole is matched before its words, so a first
+name learned alone never takes its front. A word learned as a street before it
+was learned as a person stays the street's.
 
 What stays masked as before: a learned word anywhere else, in a price list or a
 catalogue line with no such context («Букет Роза M — 2500 ₽», «Роза, Лилия,

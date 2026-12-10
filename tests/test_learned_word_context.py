@@ -241,12 +241,44 @@ def test_a_product_list_of_one_learned_word_stays_text(vault, scope):
     assert _off(vault).anonymize_structured(scope, payload) == payload
 
 
-def test_a_record_names_its_client_beside_the_product(vault, scope):
-    """Accepted by design: a product field is a thing, the client field beside it is masked."""
+@pytest.mark.parametrize("payload", [
+    {"rows": [{"product": "Роза", "client": "Петрова"}]},
+    {"items": [{"product": "Роза", "brand": "Петрова"}]},
+    {"product": [["Петрова"], ["Роза"]]},
+    {"last_name": "Петрова", "address": "ул. Лесная, д. 15, корп. 2, кв. 47, домофон 47К, этаж 5, подъезд 3",
+     "first_name": "Роза", "product": "Роза"},
+])
+def test_two_learned_name_words_anywhere_in_one_structure_keep_every_mask(vault, scope, payload):
     vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
-    client = vault.get_or_create_token(scope, "[PERSON_NAME]", "Петрова")
-    out = _off(vault).anonymize_structured(scope, {"rows": [{"product": "Роза", "client": "Петрова"}]})
-    assert out == {"rows": [{"product": "Роза", "client": client}]}
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Петрова")
+    out = repr(_off(vault).anonymize_structured(scope, payload))
+    assert "Роза" not in out and "Петрова" not in out
+
+
+@pytest.mark.parametrize("text", [
+    '"Петрова","маникюр, покрытие гель-лак, дизайн на два ногтя, снятие старого покрытия, укрепление","Роза"',
+    'Записала на пятницу: фамилия - "Петрова", процедура маникюр с покрытием, дизайн, снятие, '
+    'укрепление и уход за кутикулой, контактное имя - "Роза".',
+    "| Товар |\n|---|\n| Роза |\n" + "| Пион |\n" * 200 + "| Петрова |",
+])
+def test_two_learned_name_words_at_any_distance_in_one_text_keep_every_mask(vault, scope, text):
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Петрова")
+    out = _off(vault).anonymize_text(scope, text)
+    assert "Роза" not in out and "Петрова" not in out
+
+
+def test_a_word_of_a_held_full_name_anywhere_in_the_input_keeps_the_mask(vault, scope):
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза Петрова")
+    out = _off(vault).anonymize_structured(scope, {"product": "Роза", "note": "звонила петрова"})
+    assert "'Роза'" not in repr(out)
+
+
+def test_the_same_word_repeated_is_still_one_word(vault, scope):
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    payload = {"product": "Роза", "items": [{"title": "Роза"}], "note": "букет «Роза»"}
+    assert _off(vault).anonymize_structured(scope, payload) == payload
 
 
 def test_a_comma_name_under_a_thing_key_restores_as_written_with_the_name_pass(vault, scope):
