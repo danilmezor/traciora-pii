@@ -1455,6 +1455,23 @@
     - {id: "03", form: chat, text: "Роза придёт в пять.", detect: ["Роза"], mask: [["Роза", person_name]]}
     - {id: "04", form: chat, text: "Перезвоните Розе после обеда.", detect: ["Розе"], mask: [["Розе", person_name]], same: [["Розе", "Роза"]], only: [scripted]}
 
+- id: trace-B19f-learned-word-after-a-thing-word
+  section: B
+  bucket: no_pii_control
+  pass: regex
+  re_enacts: "over-masking: a word learned as a first name, met later in prose as a variety or a model"
+  holds: "A learned one-word name right after a word that names a thing, with only spaces between, stays text; beside another learned name or an initial, across punctuation, or after a person word, it is masked"
+  seed: [["[PERSON_NAME]", "Роза"], ["[PERSON_NAME]", "Камри"], ["[PERSON_NAME]", "Петрова"]]
+  inputs:
+    - {id: "01", form: web, text: "Сорт Роза снова в продаже, 60 см.", keep: ["Роза"]}
+    - {id: "02", form: web, text: "Запчасти для модели Камри в наличии.", keep: ["Камри"]}
+    - {id: "03", form: web, text: "Услуга Роза: укладка и окрашивание.", keep: ["Роза"]}
+    - {id: "04", form: web, text: "Модель Роза Петрова снялась для каталога.", mask: [["Роза", person_name], ["Петрова", person_name]]}
+    - {id: "05", form: web, text: "Услуга Петрова Р.И. — массаж.", mask: [["Петрова", person_name]]}
+    - {id: "06", form: web, text: "Сорт, Роза, Лилия.", mask: [["Роза", person_name]]}
+    - {id: "07", form: web, text: "Модель клиента Роза выбрала сама.", mask: [["Роза", person_name]]}
+    - {id: "08", form: web, text: "Сорт\nРоза", mask: [["Роза", person_name]]}
+
 - id: trace-B16-event-street-as-name
   section: B
   bucket: no_pii_control

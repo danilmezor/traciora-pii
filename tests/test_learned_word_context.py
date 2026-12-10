@@ -157,6 +157,33 @@ def test_where_the_name_pass_reads_the_lone_name_it_is_the_same_token_and_restor
     assert virtualizer.rehydrate_text(scope, later) == "Роза придёт в пять."
 
 
+@pytest.mark.parametrize("text", [
+    "Сорт Роза снова в продаже.",
+    "Нет сорта Роза, есть Лилия.",
+    "Запчасти для модели Роза.",
+    "Услуги Роза нет в прайсе.",
+    "Model Роза, 2019.",
+])
+def test_a_learned_word_right_after_a_word_that_names_a_thing_stays_text(vault, scope, text):
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    assert _off(vault).anonymize_text(scope, text) == text
+
+
+@pytest.mark.parametrize("text", [
+    "Модель Роза Петрова снялась для каталога.",
+    "Услуга Роза Р. — массаж.",
+    "Сорт, Роза.",
+    "Сорт\nРоза",
+    "Модель клиента Роза.",
+    "Please make Роза a coffee.",
+])
+def test_a_thing_word_with_a_name_beside_or_punctuation_between_keeps_the_mask(vault, scope, text):
+    token = vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Петрова")
+    out = _off(vault).anonymize_text(scope, text)
+    assert token in out and "Роза" not in out
+
+
 def test_a_word_learned_as_a_street_first_keeps_its_street_token_in_quotes(vault, scope):
     street = vault.get_or_create_token(scope, "[STREET_ADDRESS]", "Роза")
     vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
