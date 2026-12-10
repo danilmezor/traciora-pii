@@ -312,6 +312,14 @@ own (`REF_HEADS`: `ress_ref:` is a cut `street_address_ref:`). An id inside an
 email, a URL or a file name is text. So an order code `po_12345678`, a SKU
 `AB_12345678`, a file `db_20261209.sql`, `https://shop.example/p/ab_1a2b3c4d`,
 `pe_1a2b3c4d@example.com` and a field `booking_ref: 4512` are never reported.
+An id is a shape only as a whole word: not after a letter, a digit, `_`, `\` or
+`/` (except a token's own eight digits glued before it), and not before a letter,
+a digit or `_` (except the start of another token or of a cut head). So
+`in_202612091234`, `st_1a2b3c4d_v2`, `backup_st_1a2b3c4d` and
+`C:\exports\da_1a2b3c4d\report.csv` are text. Eight decimal digits no session
+issued are a date or a counter, not an id: `st_20261209`, `('in_20261209')` and
+`| st_00012345 |` are text. The cost: about 2.3% of ids are all decimal, so such a
+token of another session, or one whose digits the model changed, is not reported.
 Eight digits this session issued are a shape whatever is written around them,
 in any letter case (`Pe_…` at a sentence start); the restore reads such an id
 only as written, lowercase, so a changed case is reported, not restored.

@@ -37,7 +37,7 @@ def test_every_case_id_carries_its_list_letter_and_number():
             "A18", "A19", "A20", "A21", "A22", "A23", "A24", "A25", "A26", "A27", "A28",
             "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B16", "B17", "B21", "B22", "B23", "B24", "B25",
             "B13", "B15", "C1", "C1b", "C2", "C3", "C4", "C4b", "C4c", "C5", "C6", "C6b", "C6c", "C10",
-            "C10b", "C10c", "C10d"} == numbers
+            "C10b", "C10c", "C10d", "C10e"} == numbers
 
 
 def test_the_trace_cases_stay_out_of_the_trilingual_suite():
