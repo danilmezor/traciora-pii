@@ -1402,6 +1402,59 @@
       detect: ["Judge Brown"]
       mask: [["Brown", person_name]]
 
+# B19d and B19e: a word the session learned as a one-word name stays masked wherever it
+# stands, as before, except where its own context says it names a thing: under a field
+# name or a table header that names a thing (product, model, сорт, услуга…), or alone
+# between quote marks. A person word in the key or header always keeps the mask.
+- id: trace-B19d-learned-word-thing-context
+  section: B
+  bucket: no_pii_control
+  pass: regex
+  re_enacts: "over-masking: a word learned as a first name, met later as a product's name"
+  holds: "With no name pass, a learned one-word name stays text under a thing's field or header, or alone in quotes; anywhere else, and under a person's field or header, it is masked as before"
+  seed: [["[PERSON_NAME]", "Роза"], ["[PERSON_NAME]", "Камри"], ["[PERSON_NAME]", "Solaris"]]
+  inputs:
+    - {id: "01", form: web, text: "В наличии букеты «Роза» — 1 500 ₽ и «Лилия» — 1 200 ₽.", keep: ["Роза"]}
+    - {id: "02", form: sql, text: "| товар | цена |\n|---|---|\n| Роза | 1500 |\n| Лилия | 1200 |", keep: ["Роза"]}
+    - {id: "03", form: sql, text: "| Модель | Клиент | Дата |\n|---|---|---|\n| Камри | Иванов | 12.05 |", keep: ["Камри"]}
+    - id: "04"
+      form: json
+      payload: {"product": "Роза", "price": 1500}
+      keep: ["Роза"]
+    - id: "05"
+      form: json
+      payload: {"model": "Solaris", "year": 2019}
+      keep: ["Solaris"]
+    - {id: "06", form: web, text: "Сорт \"Роза\" снова в продаже.", keep: ["Роза"]}
+    - {id: "07", form: web, text: "Роза придёт к пяти.", mask: [["Роза", person_name]]}
+    - id: "08"
+      form: json
+      payload: {"client": "Роза", "product": "Букет"}
+      mask: [["Роза", person_name]]
+    - id: "09"
+      form: json
+      payload: {"product_name": "Роза"}
+      mask: [["Роза", person_name]]
+    - {id: "10", form: sql, text: "| клиент | товар |\n|---|---|\n| Роза | Букет |", mask: [["Роза", person_name]]}
+    - {id: "11", form: web, text: "Hyundai Solaris на стоянке.", mask: [["Solaris", person_name]]}
+    - {id: "12", form: web, text: "Звонила «Роза Мини», просила обратный звонок.", mask: [["Роза", person_name]]}
+
+- id: trace-B19e-learned-word-thing-context-name-pass
+  section: B
+  bucket: no_pii_control
+  pass: name
+  re_enacts: "over-masking: a word learned as a first name, met later as a product's name"
+  holds: "With the name pass on, the same exceptions hold; a mention the pass reads as a person is masked with the token it holds"
+  seed: [["[PERSON_NAME]", "Роза"]]
+  inputs:
+    - {id: "01", form: chat, text: "Другой вопрос: в наличии букеты «Роза» — 1 500 ₽ и «Лилия» — 1 200 ₽. Напиши их названия латиницей.", keep: ["Роза"]}
+    - id: "02"
+      form: json
+      payload: {"product": "Роза", "price": 1500, "stock": 12}
+      keep: ["Роза"]
+    - {id: "03", form: chat, text: "Роза придёт в пять.", detect: ["Роза"], mask: [["Роза", person_name]]}
+    - {id: "04", form: chat, text: "Перезвоните Розе после обеда.", detect: ["Розе"], mask: [["Розе", person_name]], same: [["Розе", "Роза"]], only: [scripted]}
+
 - id: trace-B16-event-street-as-name
   section: B
   bucket: no_pii_control
@@ -1827,6 +1880,54 @@
       text: "автор: Сидорова Е.А., 2 комментария"
       detect: ["Сидорова"]
       mask: [["Сидорова", person_name]]
+
+- id: trace-C2b-one-word-cuts-a-full-name
+  section: C
+  bucket: identity
+  pass: regex
+  re_enacts: "found by the learned-word fix: a first name learned alone takes the front of the full name learned whole"
+  holds: "With no name pass, a full name the session learned whole is one token even when its first name was learned alone too"
+  seed: [["[PERSON_NAME]", "Роза"], ["[PERSON_NAME]", "Роза Петрова"]]
+  inputs:
+    - id: "01"
+      form: web
+      text: "Роза Петрова придёт к пяти."
+      mask: [["Роза Петрова", person_name]]
+    - id: "02"
+      form: sql
+      text: "| Роза Петрова | +7 912 345-67-89 |"
+      mask: [["Роза Петрова", person_name], ["+7 912 345-67-89", phone]]
+
+- id: trace-C2j-learned-words-together-in-thing-context
+  section: C
+  bucket: identity
+  pass: regex
+  re_enacts: "guard for the thing-context exception: two learned words of a name side by side"
+  holds: "Two learned one-word names side by side, or a full name learned whole, stay masked under a thing's field or header and inside quotes"
+  seed: [["[PERSON_NAME]", "Петрова"], ["[PERSON_NAME]", "Роза"], ["[PERSON_NAME]", "Анна Берг"]]
+  inputs:
+    - id: "01"
+      form: json
+      payload: {"product": "Петрова Роза", "price": 1500}
+      mask: [["Петрова", person_name], ["Роза", person_name]]
+    - {id: "02", form: sql, text: "| товар | цена |\n|---|---|\n| Роза Петрова | 1500 |", mask: [["Роза", person_name], ["Петрова", person_name]]}
+    - {id: "03", form: web, text: "Заказ на имя «Петрова Роза».", mask: [["Петрова", person_name], ["Роза", person_name]]}
+    - {id: "04", form: web, text: "Заказ на имя «Анна Берг».", mask: [["Анна Берг", person_name]]}
+    - id: "05"
+      form: json
+      payload: {"title": "Анна Берг"}
+      mask: [["Анна Берг", person_name]]
+
+- id: trace-A29-learned-street-then-person
+  section: A
+  bucket: recall
+  pass: regex
+  re_enacts: "guard: a word learned as a street first, then as a person"
+  holds: "A one-word value the session learned as a street keeps its street token wherever it stands, in a thing's context too"
+  seed: [["[STREET_ADDRESS]", "Роза"], ["[PERSON_NAME]", "Роза"]]
+  inputs:
+    - {id: "01", form: web, text: "Адрес: Роза.", mask: [["Роза", street_address]]}
+    - {id: "02", form: web, text: "Адрес: «Роза».", mask: [["Роза", street_address]]}
 
 - id: trace-C3-span-crosses-cell
   section: C
