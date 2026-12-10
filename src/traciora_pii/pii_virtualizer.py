@@ -1372,6 +1372,8 @@ class _KnownValueMatcher:
         self._names = names    # a full name of two or more words, vault-normalized -> token
         self._lone = lone      # the exact keys that are a one-word name
         self._people = people  # those of them whose token is the person's, not a street's
+        # Each word of a full name the session holds, lowercase («петрова» of «Роза Петрова»).
+        self._name_words = frozenset(word for name in names for word in _NAME_WORD_RE.findall(name))
 
     @classmethod
     def build(cls, values: Iterable[KnownValue], excluded_categories) -> _KnownValueMatcher | None:
@@ -1490,8 +1492,9 @@ class _KnownValueMatcher:
         a thing (``модель Камри``, «сорта Роза»), or under a field name or a table
         header that names a thing and no person (``product``, «Модель»).
 
-        Never when another learned name or a person's token stands beside it, with
-        only spaces or quote marks between («Петрова Роза», «Петрова «Роза»», and
+        Never when another learned name, a word of a full name the session holds,
+        or a person's token stands beside it, with only spaces or quote marks
+        between («Петрова Роза», «Петрова «Роза»» after «Роза Петрова», and
         «Петрова» the name pass has just marked), nor beside an initial («Петрова
         Р.И.»): together they are a person's name, masked as before.
         """
@@ -1501,6 +1504,10 @@ class _KnownValueMatcher:
                 left, right = sorted((matches[other].span(), (start, end)))
                 if _BETWEEN_NAME_WORDS_RE.fullmatch(text, left[1], right[0]):
                     return False
+        word_after = _WORD_AFTER_RE.match(text, end)
+        word_before = _WORD_BEFORE_RE.search(text, max(0, start - 60), start)
+        if any(word and word.group(1).lower() in self._name_words for word in (word_after, word_before)):
+            return False
         if (_INITIAL_AFTER_RE.match(text, end) or _INITIAL_BEFORE_RE.search(text, max(0, start - 8), start)
                 or _PERSON_TOKEN_AFTER_RE.match(text, end)
                 or _PERSON_TOKEN_BEFORE_RE.search(text, max(0, start - 40), start)):
@@ -1518,6 +1525,9 @@ class _KnownValueMatcher:
 # A word quoted alone names a thing: «Роза», "Роза", „Rosa“, “Rosa”.
 _QUOTE_PAIRS = {"«": "»", '"': '"', "„": "“”", "“": "”"}
 _BETWEEN_NAME_WORDS_RE = re.compile(r"[ \u00a0\"«»„“”]*")
+# The word right after or right before, with only spaces or quote marks between.
+_WORD_AFTER_RE = re.compile(r"[ \u00a0\"«»„“”]+([^\W\d_]+)")
+_WORD_BEFORE_RE = re.compile(r"(?<![\w-])([^\W\d_]+)[ \u00a0\"«»„“”]+$")
 # An initial beside a name: «Петрова Р.И.», «Р. Петрова».
 _INITIAL_AFTER_RE = re.compile(r"[ \u00a0]+[A-ZА-ЯЁ]\.")
 _INITIAL_BEFORE_RE = re.compile(r"(?<![\w-])[A-ZА-ЯЁ]\.[ \u00a0]*$")

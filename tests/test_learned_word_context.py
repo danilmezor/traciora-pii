@@ -184,6 +184,14 @@ def test_a_thing_word_with_a_name_beside_or_punctuation_between_keeps_the_mask(v
     assert token in out and "Роза" not in out
 
 
+@pytest.mark.parametrize("text", ["Петрова «Роза» придёт.", "| товар |\n|---|\n| Петрова Роза |"])
+def test_a_word_beside_a_word_of_a_full_name_the_session_holds_keeps_the_mask(vault, scope, text):
+    token = vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза Петрова")
+    out = _off(vault).anonymize_text(scope, text)
+    assert token in out and "Роза" not in out
+
+
 def test_a_quoted_word_beside_a_name_the_name_pass_marks_keeps_the_mask(vault, scope):
     token = vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
     out = _on(vault, "Петрова").anonymize_text(scope, "Петрова «Роза» придёт.")
