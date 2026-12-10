@@ -192,6 +192,69 @@ def test_a_word_beside_a_word_of_a_full_name_the_session_holds_keeps_the_mask(va
     assert token in out and "Роза" not in out
 
 
+NEAR = [
+    "Подтвердите: фамилия «Петрова», имя «Роза», запись на 15:00.",
+    '"Петрова","Роза","+79161234567"',
+    '["Петрова","Роза","15:00"]',
+    "| Услуга | Мастер |\n|---|---|\n| Петрова, Роза | x |",
+    "| Товар | |\n|---|---|\n| Роза | Петрова |",
+    "| Модель | Марка |\n|---|---|\n| Роза | Петрова |",
+    "Р. «Петрова»",
+    "«Роза» Р.",
+]
+
+
+@pytest.mark.parametrize("text", NEAR)
+@pytest.mark.parametrize("whole", [False, True], ids=["words", "words-and-whole"])
+def test_a_learned_word_with_another_name_near_it_keeps_the_mask(vault, scope, text, whole):
+    tokens = [vault.get_or_create_token(scope, "[PERSON_NAME]", raw) for raw in ("Роза", "Петрова")]
+    if whole:
+        vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза Петрова")
+    out = _off(vault).anonymize_text(scope, text)
+    assert "Роза" not in out and "Петрова" not in out
+    assert any(token in out for token in tokens)
+
+
+@pytest.mark.parametrize("payload", [
+    {"service_advisor": "Петрова, Роза"},
+    {"title": "Петрова, Роза — маникюр"},
+    {"service": "Фамилия: Петрова\nИмя: Роза"},
+    {"product": ["Петрова", "Роза"]},
+    {"services": ["Петрова", "Роза", "15:00"]},
+    {"исполнитель услуги": "Роза"},
+    {"service_assignee": "Роза"},
+])
+def test_a_learned_word_in_a_field_with_another_name_near_or_a_person_key_keeps_the_mask(vault, scope, payload):
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Петрова")
+    out = repr(_off(vault).anonymize_structured(scope, payload))
+    assert "Роза" not in out and "Петрова" not in out
+
+
+def test_a_product_list_of_one_learned_word_stays_text(vault, scope):
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    payload = {"product": ["Роза", "Лилия", "Пион"]}
+    assert _off(vault).anonymize_structured(scope, payload) == payload
+
+
+def test_a_record_names_its_client_beside_the_product(vault, scope):
+    """Accepted by design: a product field is a thing, the client field beside it is masked."""
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    client = vault.get_or_create_token(scope, "[PERSON_NAME]", "Петрова")
+    out = _off(vault).anonymize_structured(scope, {"rows": [{"product": "Роза", "client": "Петрова"}]})
+    assert out == {"rows": [{"product": "Роза", "client": client}]}
+
+
+def test_a_comma_name_under_a_thing_key_restores_as_written_with_the_name_pass(vault, scope):
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза Петрова")
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Петрова")
+    virtualizer = _on(vault, "Петрова, Роза")
+    payload = {"service_advisor": "Петрова, Роза"}
+    out = virtualizer.anonymize_structured(scope, payload)
+    assert "Роза" not in repr(out) and virtualizer.rehydrate_structured(scope, out) == payload
+
+
 def test_a_quoted_word_beside_a_name_the_name_pass_marks_keeps_the_mask(vault, scope):
     token = vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
     out = _on(vault, "Петрова").anonymize_text(scope, "Петрова «Роза» придёт.")

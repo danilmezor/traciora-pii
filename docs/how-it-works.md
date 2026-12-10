@@ -236,15 +236,20 @@ names a thing, not a person.
   spaces between: «сорт Роза», «модели Камри», "model Solaris". "make" and
   "title" are left out here: they are verbs too.
 
-Never when another learned name, a word of a full name the session holds
-(«Петрова «Роза»» after «Роза Петрова»), or a person's token the name pass has
-just placed stands beside the word with only spaces or quote marks between
-(«Петрова Роза», «Петрова «Роза»»), nor beside an initial («Петрова Р.И.»):
-together they are a person's name. A full name learned whole
-is matched before its words, so a first name learned alone never takes its
-front. A word learned as a street before it was learned as a person stays the
-street's. The name pass, where it runs, still reads the text as before: a
+Never when another name is near the word: another learned name, a word of a
+full name the session holds, or a person's token the name pass placed. Near
+means the same table cell and the row's other cells, except those under a
+person's header; outside a table, 80 characters either way across any
+separator («фамилия «Петрова», имя «Роза»», `"Петрова","Роза"`); in a list, the
+list's other items (`{"product": ["Петрова", "Роза"]}`). Nor beside an initial
+(«Р. «Петрова»»). Repeats of the same word do not count. A full name learned
+whole is matched before its words, so a first name learned alone never takes
+its front. A word learned as a street before it was learned as a person stays
+the street's. The name pass, where it runs, still reads the text as before: a
 quoted «Роза» it marks as a person gets her token.
+
+Accepted by design: a record's `product` field holding the word while its
+`client` field holds another learned name; the client field stays masked.
 
 What stays masked as before: a learned word anywhere else, in a price list or a
 catalogue line with no such context («Букет Роза M — 2500 ₽», «Роза, Лилия,

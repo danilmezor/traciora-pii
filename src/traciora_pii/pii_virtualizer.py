@@ -291,7 +291,7 @@ class PIIVirtualizer:
 
     def _replace_known_values(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
                               *, learn: bool = True, deferred: list | None = None,
-                              key: str | None = None) -> str:
+                              key: str | None = None, near: str | None = None) -> str:
         known = self._vault.known_values(session_scope_key)
         if not known.values:
             return text
@@ -308,7 +308,7 @@ class PIIVirtualizer:
         text = self._replace_known_name_forms(session_scope_key, text, exempt, learn=learn)
         token_spans = [match.span() for match, _ in _protected_refs(text, lambda: known)]
         fresh = self._name_index(session_scope_key).fresh_nominatives if deferred is not None else frozenset()
-        return matcher.replace(text, _exempt_spans(text, exempt), token_spans, deferred, fresh, key)
+        return matcher.replace(text, _exempt_spans(text, exempt), token_spans, deferred, fresh, key, near)
 
     def _replace_known_name_forms(self, scope: str, text: str, exempt: re.Pattern | None,
                                   *, learn: bool = True) -> str:
@@ -415,7 +415,8 @@ class PIIVirtualizer:
 
     def _anonymize_many(self, scope: str, texts: list[str], exempt: re.Pattern | None,
                         predicted: dict[str, list] | None = None,
-                        keys: list[str | None] | None = None) -> list[str]:
+                        keys: list[str | None] | None = None,
+                        nears: list[str | None] | None = None) -> list[str]:
         """Anonymize the texts of one message or tool result together.
 
         Each text goes through the known-value pass, the regex layer and the
@@ -431,8 +432,10 @@ class PIIVirtualizer:
         # that joins adjacent names then still sees him apart from her.
         provisional: dict[str, str] = {}
         staged = []
-        for text, key in zip(texts, keys or [None] * len(texts), strict=True):
-            result, spans = self._stage_text(scope, text, exempt, predicted, deferred, provisional, key)
+        keys = keys or [None] * len(texts)
+        nears = nears or [None] * len(texts)
+        for text, key, near in zip(texts, keys, nears, strict=True):
+            result, spans = self._stage_text(scope, text, exempt, predicted, deferred, provisional, key, near)
             staged.append((result, spans))
             for start, end, placeholder, *_ in spans:
                 if placeholder == "[PERSON_NAME]" and result[start:end] not in provisional:
@@ -443,8 +446,8 @@ class PIIVirtualizer:
                 if placeholder == "[PERSON_NAME]"]
         if not any(spans for _, spans in staged):
             out = [text for text, _ in staged]
-            return ([self._replace_known_values(scope, t, exempt, key=k) if t else t
-                     for t, k in zip(out, keys or [None] * len(out), strict=True)] if deferred else out)
+            return ([self._replace_known_values(scope, t, exempt, key=k, near=r) if t else t
+                     for t, k, r in zip(out, keys, nears, strict=True)] if deferred else out)
         # Inference above runs outside the vault lock; the token writes share
         # one transaction of their own.
         with self._vault.batch():
@@ -454,8 +457,8 @@ class PIIVirtualizer:
             out = [text.replace(stand_in, names[raw]) for text in out]
         # A span decided in one text (a name, an address the detector marked only
         # there) is replaced in every other text that holds it.
-        return [self._replace_known_values(scope, text, exempt, key=k) if text else text
-                for text, k in zip(out, keys or [None] * len(out), strict=True)]
+        return [self._replace_known_values(scope, text, exempt, key=k, near=r) if text else text
+                for text, k, r in zip(out, keys, nears, strict=True)]
 
     def _provisional_token(self, scope: str, texts: list[str], taken: dict[str, str]) -> str:
         """A name token that names nothing yet: in no text, the vault and no other stand-in."""
@@ -467,7 +470,8 @@ class PIIVirtualizer:
 
     def _stage_text(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
                     predicted: dict[str, list] | None, deferred: list | None = None,
-                    provisional: dict[str, str] | None = None, key: str | None = None) -> tuple[str, list]:
+                    provisional: dict[str, str] | None = None, key: str | None = None,
+                    near: str | None = None) -> tuple[str, list]:
         """One text through every pass but the name decisions: the text, and the
         second pass's spans in it (names undecided)."""
         if not text:
@@ -479,7 +483,8 @@ class PIIVirtualizer:
         # keyword, a name the model does not catch twice) never goes back
         # out as text.
         text = self._replace_known_values(session_scope_key, text, exempt,
-                                          deferred=deferred if self._second_pass is not None else None, key=key)
+                                          deferred=deferred if self._second_pass is not None else None, key=key,
+                                          near=near)
         # If clipping puts another ref beside a shorthand, its original word
         # boundary disappears. Give it its full spelling while it still has one.
         text = self._expand_known_shorthand(session_scope_key, text)
@@ -723,7 +728,8 @@ class PIIVirtualizer:
         texts: list[str] = []
         keys: list[str | None] = []
         self._walk_keyed(payload, lambda text, key: (texts.append(text), keys.append(key)) and text)
-        results = iter(self._anonymize_many(session_scope_key, texts, exempt, predicted, keys))
+        results = iter(self._anonymize_many(session_scope_key, texts, exempt, predicted, keys,
+                                            _list_neighbours(payload)))
         return self._walk_keyed(payload, lambda _text, _key: next(results))
 
     def _map_together(self, mapper, payload: Any, scope: str, exempt: re.Pattern | None,
@@ -1495,7 +1501,7 @@ class _KnownValueMatcher:
 
     def replace(self, text: str, exempt: list[tuple[int, int]], token_spans: list[tuple[int, int]],
                 deferred: list | None = None, fresh: set[str] | frozenset[str] = frozenset(),
-                key: str | None = None) -> str:
+                key: str | None = None, near: str | None = None) -> str:
         """Each known value in *text* becomes its token.
 
         With *deferred* given, a one-word name standing next to a capitalised word
@@ -1510,7 +1516,7 @@ class _KnownValueMatcher:
 
         A one-word name stays text where its own context says it names a thing
         (see ``_names_a_thing``); *key* is the field name a structured value sits
-        under.
+        under, *near* the other strings of the list it is an item of.
         """
         token_starts = [start for start, _ in token_spans]
         parts: list[str] = []
@@ -1534,7 +1540,7 @@ class _KnownValueMatcher:
             if _significant(span) in self._people and self._exact[_significant(span)] == token:
                 if cells is None:
                     cells = list(_table_cells(text)) if "|" in text else []
-                if self._names_a_thing(text, matches, n, key, cells):
+                if self._names_a_thing(text, matches, n, key, cells, near):
                     continue
             if (deferred is not None and _significant(span) in self._lone
                     and (_TITLE_WORD_AFTER.match(text, end) or _TITLE_WORD_BEFORE.search(text, 0, start))):
@@ -1557,54 +1563,71 @@ class _KnownValueMatcher:
         return _name_text_key(span) in self._names or _significant(span) in self._lone
 
     def _names_a_thing(self, text: str, matches: list[re.Match], n: int, key: str | None,
-                       cells: list[tuple[int, int, str]]) -> bool:
+                       cells: list[tuple[int, int, str]], near: str | None = None) -> bool:
         """Whether the one-word name at ``matches[n]`` is a thing's name by its own
         context: alone between quote marks («Роза»), right after a word that names
         a thing (``модель Камри``, «сорта Роза»), or under a field name or a table
         header that names a thing and no person (``product``, «Модель»).
 
-        Never when another learned name, a word of a full name the session holds,
-        or a person's token stands beside it, with only spaces or quote marks
-        between («Петрова Роза», «Петрова «Роза»» after «Роза Петрова», and
-        «Петрова» the name pass has just marked), nor beside an initial («Петрова
-        Р.И.»): together they are a person's name, masked as before.
+        Never when another name is near it: another learned name, a word of a full
+        name the session holds, or a person's token the name pass placed. Near is
+        the same table cell, and the row's other cells but those under a person's
+        header; outside a table, 80 characters either way across any separator
+        («фамилия «Петрова», имя «Роза»», ``"Петрова","Роза"``); in a list, the
+        list's other items. Nor beside an initial («Р. «Петрова»»). Together they
+        are a person's name, masked as before.
         """
         start, end = matches[n].span()
-        for other in (n - 1, n + 1):
-            if 0 <= other < len(matches) and self._is_person_name(matches[other]):
-                left, right = sorted((matches[other].span(), (start, end)))
-                if _BETWEEN_NAME_WORDS_RE.fullmatch(text, left[1], right[0]):
-                    return False
-        word_after = _WORD_AFTER_RE.match(text, end)
-        word_before = _WORD_BEFORE_RE.search(text, max(0, start - 60), start)
-        if any(word and word.group(1).lower() in self._name_words for word in (word_after, word_before)):
+        own = _significant(matches[n].group())
+        if (_INITIAL_AFTER_RE.match(text, end)
+                or _INITIAL_BEFORE_RE.search(text, max(0, start - 8), start)):
             return False
-        if (_INITIAL_AFTER_RE.match(text, end) or _INITIAL_BEFORE_RE.search(text, max(0, start - 8), start)
-                or _PERSON_TOKEN_AFTER_RE.match(text, end)
-                or _PERSON_TOKEN_BEFORE_RE.search(text, max(0, start - 40), start)):
+        i = bisect.bisect_right(cells, (start, len(text) + 1, "")) - 1
+        cell = cells[i] if i >= 0 and cells[i][0] <= start and end <= cells[i][1] else None
+        if cell is not None:
+            spans = [(cell[0], cell[1])]
+            line_start = text.rfind("\n", 0, start) + 1
+            line_end = text.find("\n", end)
+            line_end = len(text) if line_end < 0 else line_end
+            row = cells[bisect.bisect_left(cells, (line_start,)):bisect.bisect_left(cells, (line_end,))]
+            spans += [(s, e) for s, e, header in row if s != cell[0] and not _person_key(header)]
+        else:
+            spans = [(max(0, start - 80), min(len(text), end + 80))]
+        if any(self._holds_another_name(text, lo, hi, own, (start, end)) for lo, hi in spans):
+            return False
+        if near and self._holds_another_name(near, 0, len(near), own, (0, 0)):
             return False
         if start and end < len(text) and text[end] in _QUOTE_PAIRS.get(text[start - 1], ""):
             return True
         if _THING_WORD_BEFORE_RE.search(text, max(0, start - 40), start):
             return True
-        i = bisect.bisect_right(cells, (start, len(text) + 1, "")) - 1
-        if i >= 0 and cells[i][0] <= start and end <= cells[i][1]:
-            return _thing_key(cells[i][2])
+        if cell is not None:
+            return _thing_key(cell[2])
         return key is not None and _thing_key(key)
+
+    def _holds_another_name(self, text: str, lo: int, hi: int, own: str, skip: tuple[int, int]) -> bool:
+        """Whether text[lo:hi], outside *skip*, holds a name other than the word *own*:
+        a learned name, a word of a full name the session holds, or a person's token."""
+        for part_lo, part_hi in ((lo, max(lo, skip[0])), (min(hi, max(skip[1], lo)), hi)):
+            if part_lo >= part_hi:
+                continue
+            if _PERSON_TOKEN_ANY_RE.search(text, part_lo, part_hi):
+                return True
+            for match in self._pattern.finditer(text, part_lo, part_hi):
+                if self._is_person_name(match) and _significant(match.group()) != own:
+                    return True
+            for word in _NAME_WORD_RE.findall(text, part_lo, part_hi):
+                if word.lower() in self._name_words and _significant(word) != own:
+                    return True
+        return False
 
 
 # A word quoted alone names a thing: «Роза», "Роза", „Rosa“, “Rosa”.
+_PERSON_TOKEN_ANY_RE = re.compile(r"person_name_ref:[a-z]{2}_[0-9a-f]{8}")
 _QUOTE_PAIRS = {"«": "»", '"': '"', "„": "“”", "“": "”"}
-_BETWEEN_NAME_WORDS_RE = re.compile(r"[ \u00a0\"«»„“”]*")
-# The word right after or right before, with only spaces or quote marks between.
-_WORD_AFTER_RE = re.compile(r"[ \u00a0\"«»„“”]+([^\W\d_]+)")
-_WORD_BEFORE_RE = re.compile(r"(?<![\w-])([^\W\d_]+)[ \u00a0\"«»„“”]+$")
 # An initial beside a name: «Петрова Р.И.», «Р. Петрова».
-_INITIAL_AFTER_RE = re.compile(r"[ \u00a0]+[A-ZА-ЯЁ]\.")
-_INITIAL_BEFORE_RE = re.compile(r"(?<![\w-])[A-ZА-ЯЁ]\.[ \u00a0]*$")
-# A person's token beside it: the name pass marked the word next to it.
-_PERSON_TOKEN_AFTER_RE = re.compile(r"[ \u00a0\"«»„“”]*person_name_ref:[a-z]{2}_[0-9a-f]{8}(?![0-9a-f])")
-_PERSON_TOKEN_BEFORE_RE = re.compile(r"(?<![\w:])person_name_ref:[a-z]{2}_[0-9a-f]{8}[ \u00a0\"«»„“”]*$")
+_INITIAL_AFTER_RE = re.compile(r"[\"«»„“”]?[ \u00a0]+[\"«»„“”]?[A-ZА-ЯЁ]\.")
+_INITIAL_BEFORE_RE = re.compile(r"(?<![\w-])[A-ZА-ЯЁ]\.[\"«»„“”]?[ \u00a0]*[\"«»„“”]?$")
 # Field names and table headers that name a thing, and those that name a person:
 # generic trade words only, in key_words() form, matched as whole words. A key with
 # both kinds names a person («product_name», «Клиент / товар»).
@@ -1624,15 +1647,41 @@ _THING_WORD_BEFORE_RE = re.compile(
 _PERSON_KEY_WORD_RE = re.compile(
     r"names?|first|last|middle|surname|given|family|nick(?:name)?|clients?|customers?|contacts?"
     r"|persons?|people|guests?|patients?|users?|employees?|staff|managers?|masters?|owners?|who"
+    r"|advisors?|advisers?|assignees?|ambassadors?|authors?|agents?|operators?|drivers?|doctors?"
     r"|имя|имени|именем|фамили[яиюей]|отчеств[оауом]+|фио|клиент\w*|контакт\w*|покупател\w*"
     r"|заказчик\w*|гост[ьяиюей]\w*|пациент\w*|сотрудник\w*|мастер\w*|менеджер\w*|владел\w*"
-    r"|получател\w*|отправител\w*|кто")
+    r"|получател\w*|отправител\w*|исполнител\w*|ответственн\w*|контрагент\w*|врач\w*"
+    r"|водител\w*|оператор\w*|кто")
+
+
+def _list_neighbours(payload: Any) -> list[str | None]:
+    """For each string of *payload*, in ``_walk_keyed``'s order: the other strings of
+    the list it is an item of, one per line, or None when it is no list item."""
+    out: list[str | None] = []
+
+    def walk(obj: Any, siblings: str | None) -> None:
+        if isinstance(obj, str):
+            out.append(siblings)
+        elif isinstance(obj, dict):
+            for value in obj.values():
+                walk(value, None)
+        elif isinstance(obj, (list, tuple)):
+            strings = [item for item in obj if isinstance(item, str)]
+            for i, item in enumerate(obj):
+                others = [s for j, s in enumerate(obj) if j != i and isinstance(s, str)] if isinstance(item, str) else []
+                walk(item, "\n".join(others) if len(strings) > 1 else None)
+
+    walk(payload, None)
+    return out
+
+
+def _person_key(key: str) -> bool:
+    return any(_PERSON_KEY_WORD_RE.fullmatch(word) for word in key_words(key).lower().split())
 
 
 def _thing_key(key: str) -> bool:
-    words = key_words(key).lower().split()
-    return (any(_THING_KEY_WORD_RE.fullmatch(word) for word in words)
-            and not any(_PERSON_KEY_WORD_RE.fullmatch(word) for word in words))
+    return (any(_THING_KEY_WORD_RE.fullmatch(word) for word in key_words(key).lower().split())
+            and not _person_key(key))
 
 
 class StreamingRefRehydrator:

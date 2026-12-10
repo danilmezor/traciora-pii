@@ -1946,6 +1946,28 @@
     - {id: "01", form: web, text: "Адрес: Роза.", mask: [["Роза", street_address]]}
     - {id: "02", form: web, text: "Адрес: «Роза».", mask: [["Роза", street_address]]}
 
+- id: trace-C2k-learned-words-near-in-thing-context
+  section: C
+  bucket: identity
+  pass: regex
+  re_enacts: "review of the thing-context exception: two learned words of a name across a comma, a quote, a cell or a list"
+  holds: "A learned one-word name with another learned name near it (same cell, same row, 80 characters, same list) is masked in any context"
+  seed: [["[PERSON_NAME]", "Роза"], ["[PERSON_NAME]", "Петрова"]]
+  inputs:
+    - {id: "01", form: chat, text: "Подтвердите: фамилия «Петрова», имя «Роза», запись на 15:00.", mask: [["Петрова", person_name], ["Роза", person_name]]}
+    - {id: "02", form: sql, text: "\"Петрова\",\"Роза\",\"+79161234567\"", mask: [["Петрова", person_name], ["Роза", person_name], ["+79161234567", phone]]}
+    - {id: "03", form: sql, text: "| Услуга | Мастер |\n|---|---|\n| Петрова, Роза | x |", mask: [["Петрова", person_name], ["Роза", person_name]]}
+    - {id: "04", form: sql, text: "| Товар | |\n|---|---|\n| Роза | Петрова |", mask: [["Роза", person_name], ["Петрова", person_name]]}
+    - id: "05"
+      form: json
+      payload: {"service_advisor": "Петрова, Роза"}
+      mask: [["Петрова", person_name], ["Роза", person_name]]
+    - id: "06"
+      form: json
+      payload: {"product": ["Петрова", "Роза"]}
+      mask: [["Петрова", person_name], ["Роза", person_name]]
+    - {id: "07", form: web, text: "Р. «Петрова»", mask: [["Петрова", person_name]]}
+
 - id: trace-C3-span-crosses-cell
   section: C
   bucket: identity
