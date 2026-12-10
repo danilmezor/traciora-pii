@@ -1364,12 +1364,14 @@ class _KnownValueMatcher:
     """One compiled pattern over a session's known values."""
 
     def __init__(self, pattern: re.Pattern, folded: dict[str, str], exact: dict[str, str],
-                 names: dict[str, str], lone: frozenset[str] = frozenset()):
+                 names: dict[str, str], lone: frozenset[str] = frozenset(),
+                 people: frozenset[str] = frozenset()):
         self._pattern = pattern
         self._folded = folded  # vault-normalized value -> token
         self._exact = exact    # significant characters -> token
         self._names = names    # a full name of two or more words, vault-normalized -> token
         self._lone = lone      # the exact keys that are a one-word name
+        self._people = people  # those of them whose token is the person's, not a street's
 
     @classmethod
     def build(cls, values: Iterable[KnownValue], excluded_categories) -> _KnownValueMatcher | None:
@@ -1379,6 +1381,7 @@ class _KnownValueMatcher:
         exact: dict[str, str] = {}
         names: dict[str, str] = {}
         lone: set[str] = set()
+        people: set[str] = set()
         # Oldest first: when two tokens share a value, the first one wins.
         for value in values:
             if category_is_excluded(value.pii_type, excluded_categories):
@@ -1397,9 +1400,11 @@ class _KnownValueMatcher:
                 # One word keeps its case: a lowercase common word that is also a
                 # first name never becomes a person.
                 exact.setdefault(significant, value.ref_token)
-                # A word the session learned as a street first stays the street's.
-                if value.pii_type == "[PERSON_NAME]" and exact[significant] == value.ref_token:
+                if value.pii_type == "[PERSON_NAME]":
                     lone.add(significant)
+                    # A word the session learned as a street first stays the street's.
+                    if exact[significant] == value.ref_token:
+                        people.add(significant)
         if not folded and not exact and not names:
             return None
         # Full names first: a first name the session learned alone must not take the
@@ -1413,7 +1418,7 @@ class _KnownValueMatcher:
         # keep up to 512 of these large patterns, and with them the session's
         # raw values after the session is closed.
         pattern = _compile_uncached(f"{_KNOWN_LEFT}(?:{union}){_KNOWN_RIGHT}", 0)
-        return cls(pattern, folded, exact, names, frozenset(lone))
+        return cls(pattern, folded, exact, names, frozenset(lone), frozenset(people))
 
     def replace(self, text: str, exempt: list[tuple[int, int]], token_spans: list[tuple[int, int]],
                 deferred: list | None = None, fresh: set[str] | frozenset[str] = frozenset(),
@@ -1453,7 +1458,7 @@ class _KnownValueMatcher:
                      or self._exact.get(_significant(span)))
             if token is None:
                 continue
-            if _significant(span) in self._lone and self._exact[_significant(span)] == token:
+            if _significant(span) in self._people and self._exact[_significant(span)] == token:
                 if cells is None:
                     cells = list(_table_cells(text)) if "|" in text else []
                 if self._names_a_thing(text, matches, n, key, cells):
@@ -1485,10 +1490,10 @@ class _KnownValueMatcher:
         a thing (``модель Камри``, «сорта Роза»), or under a field name or a table
         header that names a thing and no person (``product``, «Модель»).
 
-        Never when another learned name stands beside it, with only spaces or
-        quote marks between («Петрова Роза», «Петрова «Роза»»), nor beside an
-        initial («Петрова Р.И.»): together they are a person's name, masked as
-        before.
+        Never when another learned name or a person's token stands beside it, with
+        only spaces or quote marks between («Петрова Роза», «Петрова «Роза»», and
+        «Петрова» the name pass has just marked), nor beside an initial («Петрова
+        Р.И.»): together they are a person's name, masked as before.
         """
         start, end = matches[n].span()
         for other in (n - 1, n + 1):
@@ -1496,7 +1501,9 @@ class _KnownValueMatcher:
                 left, right = sorted((matches[other].span(), (start, end)))
                 if _BETWEEN_NAME_WORDS_RE.fullmatch(text, left[1], right[0]):
                     return False
-        if _INITIAL_AFTER_RE.match(text, end) or _INITIAL_BEFORE_RE.search(text, max(0, start - 8), start):
+        if (_INITIAL_AFTER_RE.match(text, end) or _INITIAL_BEFORE_RE.search(text, max(0, start - 8), start)
+                or _PERSON_TOKEN_AFTER_RE.match(text, end)
+                or _PERSON_TOKEN_BEFORE_RE.search(text, max(0, start - 40), start)):
             return False
         if start and end < len(text) and text[end] in _QUOTE_PAIRS.get(text[start - 1], ""):
             return True
@@ -1514,6 +1521,9 @@ _BETWEEN_NAME_WORDS_RE = re.compile(r"[ \u00a0\"«»„“”]*")
 # An initial beside a name: «Петрова Р.И.», «Р. Петрова».
 _INITIAL_AFTER_RE = re.compile(r"[ \u00a0]+[A-ZА-ЯЁ]\.")
 _INITIAL_BEFORE_RE = re.compile(r"(?<![\w-])[A-ZА-ЯЁ]\.[ \u00a0]*$")
+# A person's token beside it: the name pass marked the word next to it.
+_PERSON_TOKEN_AFTER_RE = re.compile(r"[ \u00a0\"«»„“”]*person_name_ref:[a-z]{2}_[0-9a-f]{8}(?![0-9a-f])")
+_PERSON_TOKEN_BEFORE_RE = re.compile(r"(?<![\w:])person_name_ref:[a-z]{2}_[0-9a-f]{8}[ \u00a0\"«»„“”]*$")
 # Field names and table headers that name a thing, and those that name a person:
 # generic trade words only, in key_words() form, matched as whole words. A key with
 # both kinds names a person («product_name», «Клиент / товар»).

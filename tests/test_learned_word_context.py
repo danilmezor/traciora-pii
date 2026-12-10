@@ -184,6 +184,20 @@ def test_a_thing_word_with_a_name_beside_or_punctuation_between_keeps_the_mask(v
     assert token in out and "Роза" not in out
 
 
+def test_a_quoted_word_beside_a_name_the_name_pass_marks_keeps_the_mask(vault, scope):
+    token = vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    out = _on(vault, "Петрова").anonymize_text(scope, "Петрова «Роза» придёт.")
+    assert token in out and "Петрова" not in out and "Роза" not in out
+
+
+def test_a_word_learned_as_a_street_first_still_waits_for_the_name_pass(vault, scope):
+    street = vault.get_or_create_token(scope, "[STREET_ADDRESS]", "Роза")
+    vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+    out = _on(vault, "Петрова Роза").anonymize_text(scope, "Петрова Роза, адрес: Роза, 12")
+    (name,) = [t for t in _tokens(out) if t != street]
+    assert out.startswith(f"{name}, адрес: {street}")
+
+
 def test_a_word_learned_as_a_street_first_keeps_its_street_token_in_quotes(vault, scope):
     street = vault.get_or_create_token(scope, "[STREET_ADDRESS]", "Роза")
     vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")

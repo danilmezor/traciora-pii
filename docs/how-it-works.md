@@ -236,9 +236,10 @@ names a thing, not a person.
   spaces between: «сорт Роза», «модели Камри», "model Solaris". "make" and
   "title" are left out here: they are verbs too.
 
-Never when another learned name stands beside the word with only spaces or
-quote marks between («Петрова Роза», «Петрова «Роза»»), nor beside an initial
-(«Петрова Р.И.»): together they are a person's name. A full name learned whole
+Never when another learned name, or a person's token the name pass has just
+placed, stands beside the word with only spaces or quote marks between
+(«Петрова Роза», «Петрова «Роза»»), nor beside an initial («Петрова Р.И.»):
+together they are a person's name. A full name learned whole
 is matched before its words, so a first name learned alone never takes its
 front. A word learned as a street before it was learned as a person stays the
 street's. The name pass, where it runs, still reads the text as before: a
