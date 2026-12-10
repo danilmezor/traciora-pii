@@ -24,7 +24,7 @@ from ._detector_common import (
     same_name,
 )
 from ._latency import time_detector
-from .pii import _uuid_spans, _without_refs, PIIFinding, detect_pii
+from .pii import _table_cells, _uuid_spans, _without_refs, key_words, PIIFinding, detect_pii
 from .pii_leak_guard import extract_strings
 from .pii_vault import (
     _SEPARATORS_RE,
@@ -234,7 +234,8 @@ class PIIVirtualizer:
     # ------------------------------------------------------------------
 
     def _replace_known_values(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
-                              *, learn: bool = True, deferred: list | None = None) -> str:
+                              *, learn: bool = True, deferred: list | None = None,
+                              key: str | None = None) -> str:
         known = self._vault.known_values(session_scope_key)
         if not known.values:
             return text
@@ -251,7 +252,7 @@ class PIIVirtualizer:
         text = self._replace_known_name_forms(session_scope_key, text, exempt, learn=learn)
         token_spans = [match.span() for match, _ in _protected_refs(text, lambda: known)]
         fresh = self._name_index(session_scope_key).fresh_nominatives if deferred is not None else frozenset()
-        return matcher.replace(text, _exempt_spans(text, exempt), token_spans, deferred, fresh)
+        return matcher.replace(text, _exempt_spans(text, exempt), token_spans, deferred, fresh, key)
 
     def _replace_known_name_forms(self, scope: str, text: str, exempt: re.Pattern | None,
                                   *, learn: bool = True) -> str:
@@ -386,7 +387,8 @@ class PIIVirtualizer:
                 if placeholder == "[PERSON_NAME]"]
         if not any(spans for _, spans in staged):
             out = [text for text, _ in staged]
-            return [self._replace_known_values(scope, t, exempt) if t else t for t in out] if deferred else out
+            return ([self._replace_known_values(scope, t, exempt, key=k) if t else t
+                     for t, k in zip(out, keys or [None] * len(out), strict=True)] if deferred else out)
         # Inference above runs outside the vault lock; the token writes share
         # one transaction of their own.
         with self._vault.batch():
@@ -396,7 +398,8 @@ class PIIVirtualizer:
             out = [text.replace(stand_in, names[raw]) for text in out]
         # A span decided in one text (a name, an address the detector marked only
         # there) is replaced in every other text that holds it.
-        return [self._replace_known_values(scope, text, exempt) if text else text for text in out]
+        return [self._replace_known_values(scope, text, exempt, key=k) if text else text
+                for text, k in zip(out, keys or [None] * len(out), strict=True)]
 
     def _provisional_token(self, scope: str, texts: list[str], taken: dict[str, str]) -> str:
         """A name token that names nothing yet: in no text, the vault and no other stand-in."""
@@ -420,7 +423,7 @@ class PIIVirtualizer:
         # keyword, a name the model does not catch twice) never goes back
         # out as text.
         text = self._replace_known_values(session_scope_key, text, exempt,
-                                          deferred=deferred if self._second_pass is not None else None)
+                                          deferred=deferred if self._second_pass is not None else None, key=key)
         # If clipping puts another ref beside a shorthand, its original word
         # boundary disappears. Give it its full spelling while it still has one.
         text = self._expand_known_shorthand(session_scope_key, text)
@@ -1394,14 +1397,17 @@ class _KnownValueMatcher:
                 # One word keeps its case: a lowercase common word that is also a
                 # first name never becomes a person.
                 exact.setdefault(significant, value.ref_token)
-                if value.pii_type == "[PERSON_NAME]":
+                # A word the session learned as a street first stays the street's.
+                if value.pii_type == "[PERSON_NAME]" and exact[significant] == value.ref_token:
                     lone.add(significant)
         if not folded and not exact and not names:
             return None
+        # Full names first: a first name the session learned alone must not take the
+        # front of the full name it learned whole («Роза» in «Роза Петрова»).
         union = "|".join(
-            ([f"(?i:{_trie_pattern(folded)})"] if folded else [])
+            ([f"(?i:{_trie_pattern(names, separator='', char=_name_char)})"] if names else [])
+            + ([f"(?i:{_trie_pattern(folded)})"] if folded else [])
             + ([_trie_pattern(exact)] if exact else [])
-            + ([f"(?i:{_trie_pattern(names, separator='', char=_name_char)})"] if names else [])
         )
         # Compiled outside re's module cache: that cache is process-wide, would
         # keep up to 512 of these large patterns, and with them the session's
@@ -1410,7 +1416,8 @@ class _KnownValueMatcher:
         return cls(pattern, folded, exact, names, frozenset(lone))
 
     def replace(self, text: str, exempt: list[tuple[int, int]], token_spans: list[tuple[int, int]],
-                deferred: list | None = None, fresh: set[str] | frozenset[str] = frozenset()) -> str:
+                deferred: list | None = None, fresh: set[str] | frozenset[str] = frozenset(),
+                key: str | None = None) -> str:
         """Each known value in *text* becomes its token.
 
         With *deferred* given, a one-word name standing next to a capitalised word
@@ -1422,11 +1429,17 @@ class _KnownValueMatcher:
         known-value pass made for an ambiguous mention (*fresh*): written so, it
         is a record the detector must decide («Александра Иванова» after «найди
         александра иванова»).
+
+        A one-word name stays text where its own context says it names a thing
+        (see ``_names_a_thing``); *key* is the field name a structured value sits
+        under.
         """
         token_starts = [start for start, _ in token_spans]
         parts: list[str] = []
         pos = 0
-        for match in self._pattern.finditer(text):
+        matches = list(self._pattern.finditer(text))
+        cells = None
+        for n, match in enumerate(matches):
             start, end = match.span()
             i = bisect.bisect_right(token_starts, start) - 1
             if (i >= 0 and start < token_spans[i][1]) or (
@@ -1440,6 +1453,11 @@ class _KnownValueMatcher:
                      or self._exact.get(_significant(span)))
             if token is None:
                 continue
+            if _significant(span) in self._lone and self._exact[_significant(span)] == token:
+                if cells is None:
+                    cells = list(_table_cells(text)) if "|" in text else []
+                if self._names_a_thing(text, matches, n, key, cells):
+                    continue
             if (deferred is not None and _significant(span) in self._lone
                     and (_TITLE_WORD_AFTER.match(text, end) or _TITLE_WORD_BEFORE.search(text, 0, start))):
                 deferred.append((start, end))
@@ -1455,6 +1473,60 @@ class _KnownValueMatcher:
             return text
         parts.append(text[pos:])
         return "".join(parts)
+
+    def _is_person_name(self, match: re.Match) -> bool:
+        span = match.group()
+        return _name_text_key(span) in self._names or _significant(span) in self._lone
+
+    def _names_a_thing(self, text: str, matches: list[re.Match], n: int, key: str | None,
+                       cells: list[tuple[int, int, str]]) -> bool:
+        """Whether the one-word name at ``matches[n]`` is a thing's name by its own
+        context: alone between quote marks («Роза»), or under a field name or a
+        table header that names a thing and no person (``product``, «Модель»).
+
+        Never when another learned name stands beside it, with only spaces or
+        quote marks between («Петрова Роза», «Петрова «Роза»»): the two together
+        are a person's name, masked as before.
+        """
+        start, end = matches[n].span()
+        for other in (n - 1, n + 1):
+            if 0 <= other < len(matches) and self._is_person_name(matches[other]):
+                left, right = sorted((matches[other].span(), (start, end)))
+                if _BETWEEN_NAME_WORDS_RE.fullmatch(text, left[1], right[0]):
+                    return False
+        if start and end < len(text) and text[end] in _QUOTE_PAIRS.get(text[start - 1], ""):
+            return True
+        i = bisect.bisect_right(cells, (start, len(text) + 1, "")) - 1
+        if i >= 0 and cells[i][0] <= start and end <= cells[i][1]:
+            return _thing_key(cells[i][2])
+        return key is not None and _thing_key(key)
+
+
+# A word quoted alone names a thing: «Роза», "Роза", „Rosa“, “Rosa”.
+_QUOTE_PAIRS = {"«": "»", '"': '"', "„": "“”", "“": "”"}
+_BETWEEN_NAME_WORDS_RE = re.compile(r"[ \u00a0\"«»„“”]*")
+# Field names and table headers that name a thing, and those that name a person:
+# generic trade words only, in key_words() form, matched as whole words. A key with
+# both kinds names a person («product_name», «Клиент / товар»).
+_THING_KEY_WORD_RE = re.compile(
+    r"products?|items?|goods|models?|makes?|brands?|variet(?:y|ies)|services?|titles?|skus?"
+    r"|товар(?:ы|а|у|ом|е|ов|ам|ами|ах)?|наименовани[еяюий]|наименованием"
+    r"|назван(?:ие|ия|ию|ием|ии|ий)|модел(?:ь|и|ю|ей|ям|ями|ях)"
+    r"|марк(?:а|и|у|ой|е|ам|ами|ах)|сорт(?:а|у|ом|е|ы|ов|ам|ами|ах)?"
+    r"|услуг(?:а|и|у|ой|е|ам|ами|ах)?|позици(?:я|и|ю|ей|й|ям|ями|ях)"
+    r"|номенклатур(?:а|ы|е|у|ой)")
+_PERSON_KEY_WORD_RE = re.compile(
+    r"names?|first|last|middle|surname|given|family|nick(?:name)?|clients?|customers?|contacts?"
+    r"|persons?|people|guests?|patients?|users?|employees?|staff|managers?|masters?|owners?|who"
+    r"|имя|имени|именем|фамили[яиюей]|отчеств[оауом]+|фио|клиент\w*|контакт\w*|покупател\w*"
+    r"|заказчик\w*|гост[ьяиюей]\w*|пациент\w*|сотрудник\w*|мастер\w*|менеджер\w*|владел\w*"
+    r"|получател\w*|отправител\w*|кто")
+
+
+def _thing_key(key: str) -> bool:
+    words = key_words(key).lower().split()
+    return (any(_THING_KEY_WORD_RE.fullmatch(word) for word in words)
+            and not any(_PERSON_KEY_WORD_RE.fullmatch(word) for word in words))
 
 
 class StreamingRefRehydrator:
