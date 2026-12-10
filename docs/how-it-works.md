@@ -366,7 +366,10 @@ removed, so a value split by invisible characters is still found.
   digit, or runs on into more digits, is masked. A finding that holds an exempt
   value and more (an exempt street inside «я живу на Лесной, 12, кв. 5») is
   masked whole; a finding that covers only the exempt part leaves the rest
-  (the flat) to the other passes.
+  (the flat) to the other passes. The callable is read on every call, so a
+  value added or removed counts from the next call. The pattern for a set of
+  values is built once and shared by every virtualizer in the process; the
+  last 32 sets are kept (since 0.3.7).
 - **Hosted second passes.** An LLM or other hosted detector receives the text
   that remains after the regex pass, including the names and addresses it is
   asked to find.
