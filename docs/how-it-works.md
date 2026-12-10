@@ -215,6 +215,44 @@ False alarms these rules make:
 The evaluation measures them against a full staff list: ordinary prose, and
 lines that put a staff member's first-name and surname forms side by side.
 
+### A learned one-word name that names a thing
+
+A one-word name the session learned («Роза») is replaced wherever it appears
+later, with one exception: the word stays text where its own context says it
+names a thing, not a person.
+
+- **Under a thing's field or header.** A structured value under a field name,
+  or a markdown table cell under a header, that names a thing and no person,
+  read as `key_words()` reads it: product, item, goods, model, make, brand,
+  variety, service, title, sku, товар, наименование, название, модель, марка,
+  сорт, услуга, позиция, номенклатура, in any case form. A person word in the
+  same key wins: name, first, last, client, customer, contact, имя, фамилия,
+  отчество, фио, клиент, контакт and the like. So `{"product": "Роза"}` and a
+  «Роза» cell under «Наименование товара» stay text; `{"product_name":
+  "Роза"}` and a cell under «Клиент» are masked.
+- **Alone between quote marks.** «Роза», "Роза", „Rosa“, “Rosa”: the one word
+  and nothing else.
+- **Right after a word that names a thing.** The same words in prose, with only
+  spaces between: «сорт Роза», «модели Камри», "model Solaris". "make" and
+  "title" are left out here: they are verbs too.
+
+Never when another learned name stands beside the word with only spaces or
+quote marks between («Петрова Роза», «Петрова «Роза»»), nor beside an initial
+(«Петрова Р.И.»): together they are a person's name. A full name learned whole
+is matched before its words, so a first name learned alone never takes its
+front. A word learned as a street before it was learned as a person stays the
+street's. The name pass, where it runs, still reads the text as before: a
+quoted «Роза» it marks as a person gets her token.
+
+What stays masked as before: a learned word anywhere else, in a price list or a
+catalogue line with no such context («Букет Роза M — 2500 ₽», «Роза, Лилия,
+Пион», «Hyundai Solaris»).
+
+What is lost against masking it everywhere: a lone first name or surname in one
+of these contexts, beside a word the session did not learn («Петрова Роза»
+under «товар» with only «Роза» learned). One-word names are not personal data
+on their own.
+
 ### Known limits
 
 - A man's genitive that reads as a woman's nominative («смены Александра
