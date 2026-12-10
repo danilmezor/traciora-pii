@@ -547,8 +547,11 @@ class PIIVirtualizer:
         # turn the configured detector did not cover is never returned.
         if self._second_pass is None:
             return result, []
-        if provisional:
-            result = _put_provisional(result, provisional)
+        # The input's one learned name word is left to the detector here, as the
+        # known-value pass left it: a stand-in would mask it in a thing's context.
+        if provisional and (allowed is None or any(raw.lower() != allowed for raw in provisional)):
+            result = _put_provisional(result, {raw: stand_in for raw, stand_in in provisional.items()
+                                               if raw.lower() != allowed})
         if predicted is not None and result in predicted:
             opf_findings = predicted[result]
         else:

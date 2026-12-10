@@ -275,6 +275,24 @@ def test_a_word_of_a_held_full_name_anywhere_in_the_input_keeps_the_mask(vault, 
     assert "'Роза'" not in repr(out)
 
 
+def test_a_thing_mention_in_a_later_message_of_one_history_stays_text(vault, scope):
+    """The name pass reads «Роза» as a person in the first message; the bouquet in the
+    last one, the same single learned word, stays text."""
+    token = vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
+
+    class CallsOnly(Names):
+        def detect(self, text):
+            return super().detect(text) if "Звонила" in text else []
+
+    virtualizer = PIIVirtualizer(vault, second_pass_detector=CallsOnly("Роза"), excluded_categories=[])
+    history = {"messages": [{"content": "Звонила Роза, просила обратный звонок."},
+                            {"content": "Звонила Роза — просила обратный звонок."},
+                            {"content": "В наличии букеты «Роза» — 1 500 ₽."}]}
+    out = virtualizer.anonymize_structured(scope, history)
+    assert out["messages"][2]["content"] == "В наличии букеты «Роза» — 1 500 ₽."
+    assert token in out["messages"][1]["content"]
+
+
 def test_the_same_word_repeated_is_still_one_word(vault, scope):
     vault.get_or_create_token(scope, "[PERSON_NAME]", "Роза")
     payload = {"product": "Роза", "items": [{"title": "Роза"}], "note": "букет «Роза»"}
