@@ -1481,12 +1481,14 @@ class _KnownValueMatcher:
     def _names_a_thing(self, text: str, matches: list[re.Match], n: int, key: str | None,
                        cells: list[tuple[int, int, str]]) -> bool:
         """Whether the one-word name at ``matches[n]`` is a thing's name by its own
-        context: alone between quote marks («Роза»), or under a field name or a
-        table header that names a thing and no person (``product``, «Модель»).
+        context: alone between quote marks («Роза»), right after a word that names
+        a thing (``модель Камри``, «сорта Роза»), or under a field name or a table
+        header that names a thing and no person (``product``, «Модель»).
 
         Never when another learned name stands beside it, with only spaces or
-        quote marks between («Петрова Роза», «Петрова «Роза»»): the two together
-        are a person's name, masked as before.
+        quote marks between («Петрова Роза», «Петрова «Роза»»), nor beside an
+        initial («Петрова Р.И.»): together they are a person's name, masked as
+        before.
         """
         start, end = matches[n].span()
         for other in (n - 1, n + 1):
@@ -1494,7 +1496,11 @@ class _KnownValueMatcher:
                 left, right = sorted((matches[other].span(), (start, end)))
                 if _BETWEEN_NAME_WORDS_RE.fullmatch(text, left[1], right[0]):
                     return False
+        if _INITIAL_AFTER_RE.match(text, end) or _INITIAL_BEFORE_RE.search(text, max(0, start - 8), start):
+            return False
         if start and end < len(text) and text[end] in _QUOTE_PAIRS.get(text[start - 1], ""):
+            return True
+        if _THING_WORD_BEFORE_RE.search(text, max(0, start - 40), start):
             return True
         i = bisect.bisect_right(cells, (start, len(text) + 1, "")) - 1
         if i >= 0 and cells[i][0] <= start and end <= cells[i][1]:
@@ -1505,6 +1511,9 @@ class _KnownValueMatcher:
 # A word quoted alone names a thing: «Роза», "Роза", „Rosa“, “Rosa”.
 _QUOTE_PAIRS = {"«": "»", '"': '"', "„": "“”", "“": "”"}
 _BETWEEN_NAME_WORDS_RE = re.compile(r"[ \u00a0\"«»„“”]*")
+# An initial beside a name: «Петрова Р.И.», «Р. Петрова».
+_INITIAL_AFTER_RE = re.compile(r"[ \u00a0]+[A-ZА-ЯЁ]\.")
+_INITIAL_BEFORE_RE = re.compile(r"(?<![\w-])[A-ZА-ЯЁ]\.[ \u00a0]*$")
 # Field names and table headers that name a thing, and those that name a person:
 # generic trade words only, in key_words() form, matched as whole words. A key with
 # both kinds names a person («product_name», «Клиент / товар»).
@@ -1515,6 +1524,12 @@ _THING_KEY_WORD_RE = re.compile(
     r"|марк(?:а|и|у|ой|е|ам|ами|ах)|сорт(?:а|у|ом|е|ы|ов|ам|ами|ах)?"
     r"|услуг(?:а|и|у|ой|е|ам|ами|ах)?|позици(?:я|и|ю|ей|й|ям|ями|ях)"
     r"|номенклатур(?:а|ы|е|у|ой)")
+# The same words in prose, right before the value with only spaces between: «сорт
+# Роза», «модели Камри», "model Solaris". Not "make" or "title", which are verbs too
+# ("make Rosa a coffee").
+_THING_WORD_BEFORE_RE = re.compile(
+    r"(?<![\w-])(?:" + _THING_KEY_WORD_RE.pattern.replace("|makes?", "").replace("|titles?", "")
+    + r")[ \u00a0]+$", re.IGNORECASE)
 _PERSON_KEY_WORD_RE = re.compile(
     r"names?|first|last|middle|surname|given|family|nick(?:name)?|clients?|customers?|contacts?"
     r"|persons?|people|guests?|patients?|users?|employees?|staff|managers?|masters?|owners?|who"
