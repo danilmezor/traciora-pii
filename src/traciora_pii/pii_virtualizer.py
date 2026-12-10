@@ -11,6 +11,7 @@ import secrets
 import unicodedata
 import weakref
 from collections.abc import Callable, Iterable, Iterator
+import functools
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
@@ -1489,8 +1490,8 @@ class _KnownValueMatcher:
         # Each word of a full name the session holds, lowercase («петрова» of «Роза Петрова»).
         self._name_words = frozenset(word for name in names for word in _NAME_WORD_RE.findall(name))
         self._name_word_re = (_compile_uncached(
-            r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(self._name_words, key=len, reverse=True)))
-            + r")(?!\w)", re.IGNORECASE) if self._name_words else None)
+            rf"(?<!\w)(?:{_trie_pattern(self._name_words, separator='')})(?!\w)", re.IGNORECASE)
+            if self._name_words else None)
 
     @classmethod
     def build(cls, values: Iterable[KnownValue], excluded_categories) -> _KnownValueMatcher | None:
@@ -1686,10 +1687,12 @@ _PERSON_KEY_WORD_RE = re.compile(
     r"|водител\w*|оператор\w*|кто")
 
 
+@functools.lru_cache(maxsize=1024)
 def _person_key(key: str) -> bool:
     return any(_PERSON_KEY_WORD_RE.fullmatch(word) for word in key_words(key).lower().split())
 
 
+@functools.lru_cache(maxsize=1024)
 def _thing_key(key: str) -> bool:
     """A key whose head word names a thing and that holds no person word. The head is
     the first word of a Russian key («Наименование товара») and the last of any other
