@@ -7,7 +7,8 @@ preventing the call from proceeding.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from itertools import chain
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -15,8 +16,9 @@ if TYPE_CHECKING:
 
 import logging
 
-from .pii import detect_pii
-from .pii_vault import PIIVaultStore
+from ._masking_policy import resolve_exclusions
+from .pii import PIIFinding, detect_pii
+from .pii_vault import PIIVaultStore, _NO_KNOWN_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +70,7 @@ def assert_model_safe(
     *,
     config: PIIConfig | None = None,
     skip_block: Callable[[Any], bool] | None = None,
+    exempt_values: Callable[[], Iterable[str]] | None = None,
 ) -> None:
     """Check that *payload* contains no raw PII that has a vault token.
 
@@ -82,24 +85,33 @@ def assert_model_safe(
     if not all_tokens:
         return  # Nothing in vault to leak
 
-    # Every form a token was given counts: a number seen in two formats, a name
-    # in two letter cases.
-    raw_values = set(all_tokens.values())
-    known_values = getattr(vault, "known_values", None)
-    if known_values is not None:
-        raw_values |= {value.raw_value for value in known_values(session_scope_key).values}
+    from .pii_virtualizer import (
+        _exact_spans, _exact_values, _exempt_pattern, _exempt_spans, _inside_exemption, _protected_refs,
+    )
 
+    known_values = getattr(vault, "known_values", None)
+    known = known_values(session_scope_key) if known_values else _NO_KNOWN_VALUES
+    raw_values = set(all_tokens.values())
+    raw_values.update(value.raw_value for value in known.values)
+    excluded = resolve_exclusions(config.detector.excluded_categories if config else None)
+    exact = _exact_values(known, excluded)
+    exempt = _exempt_pattern(exempt_values)
     for text in extract_strings(payload, skip_block):
         if not text:
             continue
-        findings = detect_pii(text, config=config)
-        for finding in findings:
-            raw_span = text[finding.start:finding.end]
-            # Only flag if the raw value is actually tracked in the vault
-            if raw_span in raw_values:
-                preview = raw_span[:3] + "***" if len(raw_span) > 3 else raw_span
-                logger.warning(
-                    "PII leak guard triggered: session=%s type=%s preview=%s",
-                    session_scope_key, finding.placeholder, preview,
-                )
-                raise PIILeakError(pii_type=finding.placeholder, preview=preview)
+        allowed = _exempt_spans(text, exempt)
+        tokens = [match.span() for match, _ in _protected_refs(text, lambda: known)]
+        # Retain the detector's positive context for short forms. The extra pass catches
+        # names and other complete values when that context is absent.
+        literals = (PIIFinding("known", start, end, value.pii_type)
+                    for start, end, value in _exact_spans(text, exact))
+        for finding in chain(detect_pii(text, config=config), literals):
+            start, end = finding.start, finding.end
+            raw_span = text[start:end]
+            if raw_span not in raw_values or _inside_exemption(start, end, allowed):
+                continue
+            if _inside_exemption(start, end, tokens):
+                continue
+            preview = raw_span[:3] + "***" if len(raw_span) > 3 and finding.detector != "known" else "***"
+            logger.warning("PII leak guard triggered: session=%s type=%s", session_scope_key, finding.placeholder)
+            raise PIILeakError(pii_type=finding.placeholder, preview=preview)

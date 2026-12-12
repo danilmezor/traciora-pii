@@ -311,6 +311,31 @@ class PIIVirtualizer:
     # Anonymize (raw PII → ref tokens)
     # ------------------------------------------------------------------
 
+    def mask_known_text(self, session_scope_key: str, text: str) -> str:
+        """Replace only complete literal values already held for this session.
+
+        For editable instructions around product text. Do not detect new values,
+        learn spellings or send the text through a model.
+        """
+        known = self._vault.known_values(session_scope_key)
+        values = _exact_values(known, self._excluded_categories)
+        if not values:
+            return text
+        allowed = _exempt_spans(text, _exempt_pattern(self._exempt_values))
+        tokens = [match.span() for match, _ in _protected_refs(text, lambda: known)]
+        parts = []
+        cursor = 0
+        # Prefer the longest whole value at a given start, e.g. a full name.
+        spans = _exact_spans(text, values)
+        for start, end, value in sorted(spans, key=lambda span: (span[0], -span[1])):
+            if start < cursor or _inside_exemption(start, end, allowed):
+                continue
+            if any(left < end and start < right for left, right in tokens):
+                continue
+            parts.extend((text[cursor:start], value.ref_token))
+            cursor = end
+        return "".join([*parts, text[cursor:]])
+
     def _matcher(self, known: KnownValues) -> _KnownValueMatcher | None:
         if known in self._known_matchers:
             return self._known_matchers[known]
@@ -1436,6 +1461,31 @@ def _long_enough(significant: str) -> bool:
     if significant.lstrip("+").isdigit():
         return len(significant.lstrip("+")) >= _KNOWN_MIN_DIGITS
     return len(significant) >= _KNOWN_MIN_CHARS
+
+
+def _exact_values(known: KnownValues, excluded_categories) -> dict[str, KnownValue]:
+    """Oldest token wins, matching the ordinary known-value pass."""
+    from ._masking_policy import category_is_excluded
+
+    values = {}
+    for value in known.values:
+        if category_is_excluded(value.pii_type, excluded_categories):
+            continue
+        if _long_enough(_significant(value.raw_value)):
+            values.setdefault(value.raw_value, value)
+    return values
+
+
+def _exact_spans(text: str, values: dict[str, KnownValue]) -> Iterator[tuple[int, int, KnownValue]]:
+    """Literal search only. Never cache raw session values in compiled patterns."""
+    left, right = re.compile(_KNOWN_LEFT), re.compile(_KNOWN_RIGHT)
+    for raw, value in values.items():
+        start = text.find(raw)
+        while start >= 0:
+            end = start + len(raw)
+            if left.match(text, start) and right.match(text, end):
+                yield start, end, value
+            start = text.find(raw, start + 1)
 
 
 def _name_text_key(value: str) -> str:
