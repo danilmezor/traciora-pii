@@ -5,6 +5,7 @@ from .pii import PIIDetector, PIIFinding, detect_pii, redact_pii_text, scrub
 from .pii_leak_guard import PIILeakError, assert_model_safe
 from .pii_tool_broker import make_pii_brokered_tool
 from .pii_vault import PIIVaultStore, REF_TOKEN_PATTERN
+from .vault_rotation import reencrypt_vault
 from .pii_virtualizer import PIIVirtualizer, StreamingRefRehydrator, TokenShape
 
 __all__ = [
@@ -20,6 +21,7 @@ __all__ = [
     "assert_model_safe",
     "make_pii_brokered_tool",
     "PIIVaultStore",
+    "reencrypt_vault",
     "REF_TOKEN_PATTERN",
     "PIIVirtualizer",
     "StreamingRefRehydrator",

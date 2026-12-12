@@ -86,6 +86,18 @@ phone's other formats) is kept, encrypted, in a second table.
 Use `":memory:"` for a throwaway vault or a file path for a persistent one.
 Keep the Fernet key stable to read a persistent vault across restarts.
 
+To rotate a persistent vault's key, stop all writers first. Keep a backup and
+the original key. Call `traciora_pii.reencrypt_vault(source, destination,
+source_key=old_key, target_key=new_key)` with a new destination path. It
+copies the committed SQLite snapshot, including the write-ahead log, and
+re-encrypts and verifies all token values and alternate forms. Session states
+and token identities stay the same. The return value counts encrypted rows.
+
+If a value cannot be read, `InvalidToken` stops rotation and no destination
+is published. An existing file is never replaced. Check the new copy before
+switching the application to that file and its matching key together. Later
+writes to the source cannot appear in the copy.
+
 ## How a name's identity is decided
 
 `same_name(a, b)` and `name_forms(text)` are exported; the virtualizer uses
