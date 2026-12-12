@@ -500,3 +500,85 @@ def test_the_leak_guard_knows_every_format_of_a_phone(vault, scope):
     for number in (record, other):  # one of the two is the token's shown form, the other a kept form
         with pytest.raises(PIILeakError):
             assert_model_safe(f"перезвони на {number}", scope, vault, config=config)
+
+
+def test_adding_one_value_does_not_recompile_a_large_session(vault, virtualizer, scope, monkeypatch):
+    from traciora_pii import pii_virtualizer as module
+
+    sizes = []
+    compile_pattern = module._compile_uncached
+
+    def measured(pattern, flags):
+        sizes.append(len(pattern))
+        return compile_pattern(pattern, flags)
+
+    monkeypatch.setattr(module, "_compile_uncached", measured)
+    with vault.batch():
+        for index in range(120):
+            vault.get_or_create_token(scope, "[EMAIL]", f"user{index}@example.test")
+    base = virtualizer.anonymize_text(scope, "user27@example.test")
+    assert base.startswith("email_ref:")
+    large = max(sizes)
+    sizes.clear()
+    new = vault.get_or_create_token(scope, "[EMAIL]", "next@example.test")
+    assert virtualizer.anonymize_text(scope, "user27@example.test next@example.test") == f"{base} {new}"
+    assert max(sizes, default=0) < large // 10
+
+
+def test_recent_and_cached_matches_preserve_the_full_matchers_priorities(vault, virtualizer, scope):
+    from traciora_pii.pii_virtualizer import _KnownValueMatcher
+
+    with vault.batch():
+        for index in range(53):
+            vault.get_or_create_token(scope, "[EMAIL]", f"user{index}@example.test")
+        vault.get_or_create_token(scope, "[SECRET]", "Marta")
+        vault.get_or_create_token(scope, "[PERSON_NAME]", "Chris Long")
+        vault.get_or_create_token(scope, "[SECRET]", "Aqua 9021")
+        vault.get_or_create_token(scope, "[SECRET]", "Lens")
+    virtualizer.anonymize_text(scope, "user20@example.test")
+    for category, raw in [
+        ("[PERSON_NAME]", "Marta Long"),
+        ("[SECRET]", "Chris"),
+        ("[SECRET]", "Aqua 9021 8888"),
+        ("[SECRET]", "Lens 3377"),
+        ("[PERSON_NAME]", "Lens"),
+        ("[SECRET]", "9021 8888 Lens"),
+    ]:
+        vault.get_or_create_token(scope, category, raw)
+    text = "Marta Long, Chris Long, Aqua 9021 8888 Lens 3377, user20@example.test, Lens"
+    full = _KnownValueMatcher.build(vault.known_values(scope).values, [])
+    assert virtualizer._replace_known_values(scope, text, None) == full.replace(text, [], [])
+    # Cross both a batch rebuild and a second append. Values always keep their oldest token.
+    for index in range(50):
+        ref = vault.get_or_create_token(scope, "[EMAIL]", f"other{index}@example.test")
+        assert virtualizer._replace_known_values(scope, f"other{index}@example.test", None) == ref
+    assert virtualizer._replace_known_values(scope, text, None) == full.replace(text, [], [])
+
+
+def test_growing_matcher_dies_with_the_sessions_vault_entry(vault, virtualizer, scope):
+    import gc
+    import weakref
+
+    with vault.batch():
+        for index in range(50):
+            vault.get_or_create_token(scope, "[SECRET]", f"Scope{index}")
+    virtualizer.anonymize_text(scope, "Scope31")
+    anchor = weakref.ref(vault.known_values(scope).anchor)
+    vault.get_or_create_token(scope, "[SECRET]", "Scope77")
+    assert anchor() is vault.known_values(scope).anchor
+    assert virtualizer.anonymize_text(scope, "Scope77") != "Scope77"
+    vault.close_session(scope)
+    assert not vault.known_values(scope).values
+    gc.collect()
+    assert anchor() is None and not virtualizer._matcher_bases and not virtualizer._known_matchers
+
+
+def test_recent_pattern_does_not_mask_known_values_inside_exempt_text_or_tokens(vault, scope):
+    with vault.batch():
+        for index in range(30):
+            vault.get_or_create_token(scope, "[SECRET]", f"Scope{index}")
+    virtualizer = PIIVirtualizer(vault, excluded_categories=[], exempt_values=lambda: {"Moon Hill"})
+    token = virtualizer.anonymize_text(scope, "Scope17")
+    vault.get_or_create_token(scope, "[SECRET]", token.split(":", 1)[1])
+    hill = vault.get_or_create_token(scope, "[SECRET]", "Hill")
+    assert virtualizer.anonymize_text(scope, f"{token} Moon Hill, Hill") == f"{token} Moon Hill, {hill}"

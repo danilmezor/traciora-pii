@@ -158,6 +158,12 @@ them for every `[PERSON_NAME]` finding, whatever detector found it.
 
 ### The known-value pass and names
 
+A session with at least 16 known values keeps its compiled matcher when it
+gains a token. A second, smaller pattern covers the additions. At 32 new
+values the two are rebuilt together. Matching keeps the same order and token
+choices as one pattern. Both patterns leave the cache when the vault drops
+or reloads that session.
+
 The detector misses names written all in lowercase or all in capitals. A
 person the session already holds is caught there without it:
 
