@@ -31,6 +31,27 @@ CLI flags  >  PII_* environment variables  >  <stem>.local.yaml  >  YAML  >  bui
 `PIIConfig.with_overrides({...})` returns a copy with a nested dict merged in.
 The configuration is frozen; rebuild virtualizers and redactors after a change.
 
+## Extra context for numbers
+
+A business may use its own label for reference numbers. Add individual words
+to `detector.number_context_words` to keep a labeled number readable when a
+phone or card pattern would otherwise mask it.
+
+```yaml
+detector:
+  number_context_words: [docket]
+```
+
+With this example, `docket 9123405678` can reach the model provider unmasked.
+Use only labels that reliably identify non-personal numbers. A phone or card
+keyword takes precedence, so `docket phone 9123405678` remains protected.
+
+The setting accepts whole words made of letters and ignores case. The empty
+default keeps the standard rules. Extra words extend the phone and card
+patterns that already use `negative_anchors`. They apply to prose, field names
+and table headers. Other patterns, previously stored values and the optional
+second pass keep their existing behavior.
+
 ## Category exclusions
 
 The default keeps every detection rule on:

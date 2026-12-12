@@ -216,8 +216,17 @@ class DetectorConfig(BaseModel):
     # regardless of the surrounding language. Default: single "ru".
     regex_policy: str | None = "ru"
     regex_policies: list[str] | None = None
+    number_context_words: list[str] = Field(default_factory=list)
     masking_enabled: bool = True
     leak_guard_enabled: bool = True
+
+    @field_validator("number_context_words")
+    @classmethod
+    def _number_words(cls, words: list[str]) -> list[str]:
+        cleaned = [word.strip().lower() for word in words]
+        if any(not word.isalpha() for word in cleaned):
+            raise ValueError("number_context_words must be individual words containing only letters")
+        return list(dict.fromkeys(cleaned))
 
     @model_validator(mode="after")
     def _policy_xor(self) -> "DetectorConfig":

@@ -143,21 +143,29 @@ def compile_multi_regex_policy(names_or_paths: Sequence[str]) -> list[PIIDetecto
     """Compile a list of regex policies into a single deduped detector list.
 
     Equivalent to :func:`compile_regex_policy` applied to
-    :func:`load_multi_regex_policy`. Convenience helper used by
-    :func:`pii._get_default_detectors` when ``detector.regex_policies`` is
-    set in the runtime config.
+    :func:`load_multi_regex_policy` with the shipped context words.
     """
     return compile_regex_policy(load_multi_regex_policy(names_or_paths))
 
 
-def compile_regex_policy(policy: RegexPolicy) -> list[PIIDetector]:
+def compile_regex_policy(policy: RegexPolicy, *, number_context_words: Sequence[str] = ()) -> list[PIIDetector]:
     """Compile a :class:`RegexPolicy` into ready-to-execute detectors.
 
     Resolves named validators against the registry, compiles regex
     patterns once, and returns detectors in policy-declaration order.
     """
+    # Protect phone and card labels even when an extra word names one of them.
+    # The trailing $ is the policy's whole-word marker. Never edit a shared policy.
+    categories = {"[PHONE]", "[CARD]"}
+    positive = word_anchor_pattern(word for pat in policy.patterns if pat.placeholder in categories
+                                   for word in pat.keyword_anchors) if number_context_words else None
+    extra = [word + "$" for word in number_context_words
+             if word.isalpha() and (positive is None or not positive.search(word))]
     detectors: list[PIIDetector] = []
     for pat in policy.patterns:
+        negative = pat.negative_anchors
+        if extra and negative and pat.placeholder in categories:
+            negative = [*negative, *extra]
         validator_fn = validators.get(pat.validator) if pat.validator else None
         detectors.append(
             PIIDetector(
@@ -170,7 +178,7 @@ def compile_regex_policy(policy: RegexPolicy) -> list[PIIDetector]:
                 keyword_required=pat.keyword_required,
                 keyword_re=(word_anchor_pattern(pat.keyword_anchors)
                             if pat.keyword_match == "word" else None),
-                negative_re=word_anchor_pattern(pat.negative_anchors),
+                negative_re=word_anchor_pattern(negative),
                 negative_chars=max(1, pat.negative_chars),
             )
         )
