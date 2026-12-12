@@ -344,3 +344,41 @@ def test_a_table_reads_in_linear_time(product):
         return time.perf_counter() - start
     small, large = timed(500), timed(4000)
     assert large < small * 8 * 3
+
+
+# The second offer has a phone's exact grouping. The parallel quote and prices
+# distinguish it from a person's name followed by a phone.
+_FIRST_OFFER = "LUMEO 029 650 0026 — 4 990 ₽; "
+
+
+@pytest.mark.parametrize("locale,phone", [("ru", "495 123 4567"), ("en", "340 555 0126"), ("de", "0171 1234567")])
+def test_grouped_numbers_in_a_pair_of_offers_stay_readable(locale, phone):
+    text = _FIRST_OFFER + f"NOVEX 340 202 1180 — 5 490 ₽. Tel. {phone}."
+    assert _found(text, compile_multi_regex_policy([locale])) == {(phone, "[PHONE]")}
+
+
+@pytest.mark.parametrize("text,phone", [
+    ("MORGAN 340 202 1180", "340 202 1180"),
+    ("MORGAN 340 202 1180 — 5 490 ₽", "340 202 1180"),
+    (_FIRST_OFFER + "MORGAN 340 202 1180", "340 202 1180"),
+    (_FIRST_OFFER + "TEL 340 202 1180 — 5 490 ₽", "340 202 1180"),
+    (_FIRST_OFFER + "CALL 340 202 1180 — 5 490 ₽", "340 202 1180"),
+    (_FIRST_OFFER + "MORGAN 340-202-1180 — 5 490 ₽", "340-202-1180"),
+    (_FIRST_OFFER + "MORGAN +1 340 202 1180 — 5 490 ₽", "+1 340 202 1180"),
+    (_FIRST_OFFER + "MORGAN (340) 202 1180 — 5 490 ₽", "(340) 202 1180"),
+    (_FIRST_OFFER + "MORGAN 340 202 1180 — 5 490 units", "340 202 1180"),
+])
+def test_a_name_or_price_is_not_enough_to_unmask_a_phone(product, text, phone):
+    assert (phone, "[PHONE]") in _found(text, product)
+
+
+def test_a_phone_label_overrides_even_an_offer_pair(product):
+    text = _FIRST_OFFER + "NOVEX 340 202 1180 — 5 490 ₽."
+    assert ("340 202 1180", "[PHONE]") in _found("Call: " + text, product)
+    findings = detect_pii(text, detectors=product, context="phone")
+    assert "340 202 1180" in {text[f.start:f.end] for f in findings}
+
+
+def test_a_product_list_does_not_leave_two_grouped_phones_exposed(product):
+    text = "JONES 312 555 0100 — 4 990 ₽; SMITH 340 555 0130 — 5 490 ₽."
+    assert _found(text, product) == {("312 555 0100", "[PHONE]"), ("340 555 0130", "[PHONE]")}

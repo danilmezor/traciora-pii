@@ -54,6 +54,12 @@ values they resemble are still masked:
   landline is a phone on its own when grouped as one (030 12345678,
   030 1234 5678); in a grouping a part number shares (029 650 0026) it needs a
   phone word. A German mobile needs none.
+- Two priced offers can identify a second item number that otherwise looks
+  exactly like a phone. For example, in `LUMEO 029 650 0026 — 4 990 ₽; NOVEX
+  340 202 1180 — 5 490 ₽`, the leading zero in the first item, matching
+  capital labels, grouped digits and two marked prices identify the pair.
+  The label alone could be a person's name, so `NOVEX 340 202 1180` still
+  masks the number. A phone label or phone field keeps it masked too.
 - A Russian plate is letters, digits and letters written together, in Cyrillic
   or in Latin capitals, never inside a word; spaced in Cyrillic capitals with
   its region (А 123 ВС 77). Spaced in lowercase, or in lowercase Latin, it

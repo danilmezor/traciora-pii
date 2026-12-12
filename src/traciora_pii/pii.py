@@ -169,6 +169,23 @@ def _anchor_between(detector: PIIDetector, text: str, start: int, end: int) -> b
     return any(keyword in snippet for keyword in detector.keywords)
 
 
+# An uppercase word alone could be somebody's surname. Require two matching
+# offers on one line, the first with a leading zero (already an item shape).
+# Keep lookbehind bounded, even on a large table of numbers.
+_ITEM_LABEL = r"[A-Z]{3,24} "
+_ITEM_PRICE = r" [—–-] \d{1,7}(?:[ \u00a0]\d{3}){0,2}(?:[.,]\d{2})? ?[₽€$£]"
+_PREVIOUS_OFFER = re.compile(rf"\b{_ITEM_LABEL}0\d{{2}} \d{{3}} \d{{4}}{_ITEM_PRICE}; {_ITEM_LABEL}$")
+_PRICED_NUMBER = re.compile(rf"\d{{3}} \d{{3}} \d{{4}}{_ITEM_PRICE}")
+
+
+def _priced_item(text: str, start: int, end: int, detector: PIIDetector, key_end: int) -> bool:
+    if end - start != 12 or not _PRICED_NUMBER.match(text, start):
+        return False
+    offer = _PREVIOUS_OFFER.search(text, max(key_end, start - 110), start)
+    return (offer is not None and not _anchor_between(detector, text, 0, key_end)
+            and not _anchor_between(detector, text, max(0, offer.start() - detector.lookaround_chars), start))
+
+
 def _keyword_ok(text: str, finding_start: int, finding_end: int, detector: PIIDetector,
                 key_end: int = 0) -> bool:
     """The context a pattern declares: a keyword it requires, a word that rules it out.
@@ -180,6 +197,8 @@ def _keyword_ok(text: str, finding_start: int, finding_end: int, detector: PIIDe
         if not _anchor_between(detector, text, start, end):
             return False
     if detector.negative_re is not None:
+        if detector.placeholder == "[PHONE]" and _priced_item(text, finding_start, finding_end, detector, key_end):
+            return False
         last = None
         for last in detector.negative_re.finditer(text, max(0, finding_start - detector.negative_chars),
                                                   finding_start):
