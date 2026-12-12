@@ -1198,6 +1198,23 @@
       form: chat
       text: "звоните 340-202-1180"
       mask: [["340-202-1180", phone]]
+    - id: "15-priced-pair"
+      form: chat
+      text: "Два предложения: LUMEO 029 650 0026 — 4 990 ₽; NOVEX 340 202 1180 — 5 490 ₽."
+      keep: ["029 650 0026", "340 202 1180"]
+    - id: "16-phone-after-name"
+      form: chat
+      text: "SMITH 340 202 1180"
+      mask: [["340 202 1180", phone]]
+    - id: "17-call-with-price"
+      form: chat
+      text: "LUMEO 029 650 0026 — 4 990 ₽; CALL 340 202 1180 — 5 490 ₽."
+      mask: [["340 202 1180", phone]]
+    - id: "18-phone-beside-offers"
+      form: chat
+      text: "LUMEO 029 650 0026 — 4 990 ₽; NOVEX 340 202 1180 — 5 490 ₽. Тел. 495 123 4567."
+      keep: ["340 202 1180"]
+      mask: [["495 123 4567", phone]]
 
 - id: trace-B5-luhn-look-alike
   section: B
