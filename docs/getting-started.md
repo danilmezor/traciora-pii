@@ -100,12 +100,24 @@ except PIILeakError as exc:
     messages = virtualizer.anonymize_structured("conv-1", messages)
 ```
 
-The payload can be any nesting of dicts, lists and strings. The guard raises
-only for a raw value that the regex pass detects **and** that this session's
-vault already holds, so unrelated digit strings do not trip it. Re-anonymizing
-and continuing, as above, is the pattern the evaluation harness uses.
-Pass `skip_block=` to skip binary blocks such as images. The guard is on by
-default; `detector.leak_guard_enabled: false` turns it off.
+The guard inspects string values inside lists, tuples and dictionaries. It
+checks detector hits against this session’s vault. It also catches stored
+spellings such as a full name even when the detector misses them. This
+extra check requires a complete, case-sensitive value with at least four
+significant characters, or six digits for numbers. An unrelated number
+that the vault has never held can pass. Check the payload again after a
+repair before sending it.
+
+Pass the same `config=` and `exempt_values=` callback used by the virtualizer
+to respect category exclusions and allowed public details. Use `skip_block=`
+for trusted blocks such as binary images. The guard is on by default.
+Setting `detector.leak_guard_enabled` to false turns it off.
+
+For editable instructions, `virtualizer.mask_known_text("conv-1", text)`
+replaces these exact stored spellings with their existing tokens. Apply it
+after masking the current input if names from that input can appear in the
+instructions. It leaves unknown values untouched and never learns new forms.
+Continue using `anonymize_text` on untrusted inputs.
 
 ## Stream the answer
 
