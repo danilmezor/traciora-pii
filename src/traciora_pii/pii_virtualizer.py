@@ -295,9 +295,11 @@ class PIIVirtualizer:
         )
         self._vault = vault
         self._second_pass = second_pass_detector
-        # Matcher per cached vault entry: it lives exactly as long as the
-        # vault keeps that session's decrypted values, and a session that
-        # gains a token gets a new entry and so a new matcher.
+        # Each version has its exact matcher. Append-only versions share a base
+        # under the vault's weak session anchor, just like the name index.
+        self._matcher_bases: weakref.WeakKeyDictionary[Any, tuple[int, _KnownValueMatcher]] = (
+            weakref.WeakKeyDictionary()
+        )
         self._known_matchers: weakref.WeakKeyDictionary[KnownValues, _KnownValueMatcher | None] = (
             weakref.WeakKeyDictionary()
         )
@@ -309,16 +311,30 @@ class PIIVirtualizer:
     # Anonymize (raw PII → ref tokens)
     # ------------------------------------------------------------------
 
+    def _matcher(self, known: KnownValues) -> _KnownValueMatcher | None:
+        if known in self._known_matchers:
+            return self._known_matchers[known]
+        # The vault reuses an anchor only when the old rows are an unchanged prefix.
+        # A rollback, eviction or reload gets another one. Keep at most two patterns
+        # per version, rebuilding the base once the recent part has grown.
+        base = self._matcher_bases.get(known.anchor) if known.anchor is not None else None
+        size = len(known.values)
+        if base and 0 < size - base[0] < 32:
+            recent = _KnownValueMatcher.build(known.values[base[0]:], self._excluded_categories)
+            matcher = base[1].with_recent(recent) if recent else base[1]
+        else:
+            matcher = _KnownValueMatcher.build(known.values, self._excluded_categories)
+            if known.anchor is not None and matcher is not None and size >= 16:
+                self._matcher_bases[known.anchor] = size, matcher
+        self._known_matchers[known] = matcher
+        return matcher
+
     def _replace_known_values(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
                               *, learn: bool = True, deferred: list | None = None) -> str:
         known = self._vault.known_values(session_scope_key)
         if not known.values:
             return text
-        try:
-            matcher = self._known_matchers[known]
-        except KeyError:
-            matcher = _KnownValueMatcher.build(known.values, self._excluded_categories)
-            self._known_matchers[known] = matcher
+        matcher = self._matcher(known)
         if matcher is None:
             return text
         # Case-form windows first, longest first: a stored two-word form («полозову
@@ -1466,11 +1482,12 @@ def _trie_pattern(values: Iterable[str], separator: str = _KNOWN_SEPARATOR, char
 
 
 class _KnownValueMatcher:
-    """One compiled pattern over a session's known values."""
+    """A session's known values, with a small optional tail for recent additions."""
 
     def __init__(self, pattern: re.Pattern, folded: dict[str, str], exact: dict[str, str],
                  names: dict[str, str], lone: frozenset[str] = frozenset()):
         self._pattern = pattern
+        self._recent: re.Pattern | None = None
         self._folded = folded  # vault-normalized value -> token
         self._exact = exact    # significant characters -> token
         self._names = names    # a full name of two or more words, vault-normalized -> token
@@ -1507,15 +1524,47 @@ class _KnownValueMatcher:
         if not folded and not exact and not names:
             return None
         union = "|".join(
-            ([f"(?i:{_trie_pattern(folded)})"] if folded else [])
-            + ([_trie_pattern(exact)] if exact else [])
-            + ([f"(?i:{_trie_pattern(names, separator='', char=_name_char)})"] if names else [])
+            ([f"(?P<folded>(?i:{_trie_pattern(folded)}))"] if folded else [])
+            + ([f"(?P<exact>{_trie_pattern(exact)})"] if exact else [])
+            + ([f"(?P<name>(?i:{_trie_pattern(names, separator='', char=_name_char)}))"] if names else [])
         )
         # Compiled outside re's module cache: that cache is process-wide, would
         # keep up to 512 of these large patterns, and with them the session's
         # raw values after the session is closed.
         pattern = _compile_uncached(f"{_KNOWN_LEFT}(?:{union}){_KNOWN_RIGHT}", 0)
         return cls(pattern, folded, exact, names, frozenset(lone))
+
+    def with_recent(self, recent: _KnownValueMatcher) -> _KnownValueMatcher:
+        # Oldest wins ties within a category, just as when building a single pattern.
+        joined = _KnownValueMatcher(self._pattern, recent._folded | self._folded, recent._exact | self._exact,
+                                    recent._names | self._names, self._lone | recent._lone)
+        joined._recent = recent._pattern
+        return joined
+
+    def _matches(self, text: str):
+        if self._recent is None:
+            yield from self._pattern.finditer(text)
+            return
+        # Match the same leftmost span as the full trie. At one position its folded,
+        # exact and name branches run in that order, longest first within each.
+        order = {"folded": 0, "exact": 1, "name": 2}
+        left, right = self._pattern.search(text), self._recent.search(text)
+        while left and right:
+            if left.start() == right.start():
+                match = min((left, right), key=lambda m: (order[m.lastgroup], -m.end()))
+            else:
+                match = left if left.start() < right.start() else right
+            yield match
+            # A match starting inside the winner may extend past it. Search again
+            # from the winner's end, so no following value is skipped in the overlap.
+            if left.start() < match.end():
+                left = self._pattern.search(text, match.end())
+            if right.start() < match.end():
+                right = self._recent.search(text, match.end())
+        remaining = left or right
+        if remaining:
+            yield remaining
+            yield from remaining.re.finditer(text, remaining.end())
 
     def replace(self, text: str, exempt: list[tuple[int, int]], token_spans: list[tuple[int, int]],
                 deferred: list | None = None, fresh: set[str] | frozenset[str] = frozenset()) -> str:
@@ -1534,7 +1583,7 @@ class _KnownValueMatcher:
         token_starts = [start for start, _ in token_spans]
         parts: list[str] = []
         pos = 0
-        for match in self._pattern.finditer(text):
+        for match in self._matches(text):
             start, end = match.span()
             i = bisect.bisect_right(token_starts, start) - 1
             if (i >= 0 and start < token_spans[i][1]) or (
