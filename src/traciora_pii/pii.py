@@ -104,25 +104,13 @@ def _get_default_detectors() -> list[PIIDetector]:
     """
     global _DEFAULT_DETECTORS_CACHE
     if _DEFAULT_DETECTORS_CACHE is None:
-        from .policies.loader import (
-            compile_multi_regex_policy,
-            compile_regex_policy,
-            load_regex_policy,
-        )
         try:
             from .config import load_config
             cfg = load_config()
-            policies = cfg.detector.regex_policies
-            policy = cfg.detector.regex_policy
         except Exception:  # noqa: BLE001 — config layer may not be importable
-            policies = None
-            policy = "ru"
-        if policies:
-            _DEFAULT_DETECTORS_CACHE = compile_multi_regex_policy(policies)
+            _DEFAULT_DETECTORS_CACHE = list(_compile_policies(("ru",), ()))
         else:
-            _DEFAULT_DETECTORS_CACHE = compile_regex_policy(
-                load_regex_policy(policy or "ru")
-            )
+            _DEFAULT_DETECTORS_CACHE = list(configured_detectors(cfg))
     return _DEFAULT_DETECTORS_CACHE
 
 
@@ -134,6 +122,7 @@ def reset_default_detectors_cache() -> None:
     """
     global _DEFAULT_DETECTORS_CACHE
     _DEFAULT_DETECTORS_CACHE = None
+    _compile_policies.cache_clear()
 
 
 _LETTER = r"[^\W\d_]"
@@ -232,14 +221,16 @@ def _keyword_ok(text: str, finding_start: int, finding_end: int, detector: PIIDe
 
 
 @lru_cache(maxsize=16)
-def _compile_policies(specs: tuple[str, ...]) -> tuple[PIIDetector, ...]:
-    from .policies.loader import compile_multi_regex_policy
-    return tuple(compile_multi_regex_policy(specs))
+def _compile_policies(specs: tuple[str, ...], words: tuple[str, ...]) -> tuple[PIIDetector, ...]:
+    from .policies.loader import compile_regex_policy, load_multi_regex_policy
+    policy = load_multi_regex_policy(specs)
+    return tuple(compile_regex_policy(policy, number_context_words=words))
 
 
 def configured_detectors(config: PIIConfig) -> tuple[PIIDetector, ...]:
-    return _compile_policies(tuple(config.detector.regex_policies or
-                                   [config.detector.regex_policy or "ru"]))
+    detector = config.detector
+    specs = tuple(detector.regex_policies or [detector.regex_policy or "ru"])
+    return _compile_policies(specs, tuple(detector.number_context_words))
 
 
 _KEY_SEPARATORS = re.compile(r"[\W_]+")
