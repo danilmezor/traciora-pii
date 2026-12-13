@@ -1,6 +1,7 @@
 """The encoder second pass: label schemes and merging, windows, the forward pass, the real checkpoints."""
 import builtins
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -151,22 +152,42 @@ def test_padding_does_not_change_labels(tiny_detector):
         assert (together - alone).abs().max().item() < 1e-5
 
 
+@contextmanager
+def _forward_shapes(detector):
+    shapes = []
+    handle = detector._model.register_forward_pre_hook(
+        lambda _module, _args, kw: shapes.append(tuple(kw["input_ids"].shape)), with_kwargs=True)
+    try:
+        yield shapes
+    finally:
+        handle.remove()
+
+
+@pytest.mark.parametrize("lengths, expected", [
+    ([1], [(1, 3)]),
+    ([4, 1, 3, 2, 1, 2, 2], [(7, 6)]),
+    ([1] * 32, [(8, 3)] * 4),
+])
+def test_short_and_uniform_windows_keep_exact_forward_shapes_and_scores(tiny_detector, lengths, expected):
+    windows = [[5 + i % 13] * n for i, n in enumerate(lengths)]
+    with _forward_shapes(tiny_detector) as shapes:
+        rows = list(tiny_detector._window_probs(windows))
+    assert shapes == expected
+    for row, original in zip(rows, tiny_detector._ordered_probs(windows), strict=True):
+        assert row.equal(original)
+
+
 def test_cpu_rubert_packs_windows_without_changing_their_order(tiny_detector):
     detector = tiny_detector
-    widths = []
-    handle = detector._model.register_forward_pre_hook(
-        lambda _module, _args, kw: widths.append(tuple(kw["input_ids"].shape)), with_kwargs=True)
-    try:
+    with _forward_shapes(detector) as shapes:
         # Mixed rows in four batches, then two batches and a lone 510-token outlier.
         windows = [[5 + i % 13] * (2 if i % 2 else 24) for i in range(48)] + [[7] * 510]
         packed = detector._window_probs(iter(windows))
         first = next(packed)
-        assert len(widths) <= 4  # bounded look-ahead even for much larger requests
+        assert len(shapes) <= 4  # bounded look-ahead even for much larger requests
         rows = [first, *packed]
-    finally:
-        handle.remove()
 
-    assert widths == [(8, 4), (8, 4), (8, 26), (8, 26), (8, 4), (8, 26), (1, 512)]
+    assert shapes == [(8, 4), (8, 4), (8, 26), (8, 26), (8, 4), (8, 26), (1, 512)]
     for ids, row in zip(windows, rows, strict=True):
         (single,) = detector._window_probs([ids])
         assert single.shape == row.shape
@@ -176,15 +197,10 @@ def test_cpu_rubert_packs_windows_without_changing_their_order(tiny_detector):
 
 @pytest.mark.parametrize("full, tail", [(2, 510), (510, 2)])
 def test_packing_preserves_the_partial_final_batch(tiny_detector, full, tail):
-    shapes = []
-    handle = tiny_detector._model.register_forward_pre_hook(
-        lambda _module, _args, kw: shapes.append(tuple(kw["input_ids"].shape)), with_kwargs=True)
-    try:
+    with _forward_shapes(tiny_detector) as shapes:
         # A long tail can inflate peak memory. A short one after eight long rows
         # can needlessly acquire the width of a full-length row.
         rows = list(tiny_detector._window_probs([[5] * full] * 8 + [[7] * tail]))
-    finally:
-        handle.remove()
     assert [len(row) for row in rows] == [full] * 8 + [tail]
     assert shapes == [(8, full + 2), (1, tail + 2)]
 
