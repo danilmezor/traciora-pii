@@ -160,6 +160,10 @@ Token-classification encoders pinned to one Hugging Face revision each:
 Only name and street-address labels are kept. `threshold` (default `0.5`) sets
 the minimum mean token probability per fragment. Devices: `cpu`, `cuda`.
 
+On CPU, ruBERT groups similar-length windows from one request to reduce padding.
+It looks ahead at most four batches, keeps each window separate and restores
+the original order before stitching overlaps. The batch size is unchanged.
+
 ### LLM
 
 Sends the regex-tokenized text to an OpenAI-compatible chat endpoint and asks

@@ -214,6 +214,31 @@ class EncoderPIIDetector:
         self._model = None
 
     def _window_probs(self, sequences: Iterable[list[int]]) -> Iterator["torch.Tensor"]:
+        """Pack similar lengths together on CPU ruBERT, then return each row in input order."""
+        if self.family != "rubert" or self.device != "cpu" or self.batch_windows == 1:
+            yield from self._ordered_probs(sequences)
+            return
+
+        windows = iter(sequences)
+        # Sort only full batches. Moving a lone long tail into a full batch can raise
+        # peak memory, and moving a short one can add padding. Bound the buffered
+        # inputs and outputs to four batches even for a very long document.
+        while block := list(islice(windows, 4 * self.batch_windows)):
+            full = len(block) - len(block) % self.batch_windows
+            if full <= self.batch_windows:
+                yield from self._ordered_probs(block)
+                continue
+            order = sorted(range(full), key=lambda i: len(block[i]))
+            if order == list(range(full)):
+                yield from self._ordered_probs(block)
+                continue
+            rows = self._ordered_probs(block[i] for i in order)
+            by_index = dict(zip(order, rows, strict=True))
+            for index in range(full):
+                yield by_index.pop(index)
+            yield from self._ordered_probs(block[full:])
+
+    def _ordered_probs(self, sequences: Iterable[list[int]]) -> Iterator[torch.Tensor]:
         """Label probabilities per window over its content tokens, in batches padded to the longest."""
         torch = self._torch
         windows = iter(sequences)

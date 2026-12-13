@@ -151,6 +151,56 @@ def test_padding_does_not_change_labels(tiny_detector):
         assert (together - alone).abs().max().item() < 1e-5
 
 
+def test_cpu_rubert_packs_windows_without_changing_their_order(tiny_detector):
+    detector = tiny_detector
+    widths = []
+    handle = detector._model.register_forward_pre_hook(
+        lambda _module, _args, kw: widths.append(tuple(kw["input_ids"].shape)), with_kwargs=True)
+    try:
+        # Mixed rows in four batches, then two batches and a lone 510-token outlier.
+        windows = [[5 + i % 13] * (2 if i % 2 else 24) for i in range(48)] + [[7] * 510]
+        packed = detector._window_probs(iter(windows))
+        first = next(packed)
+        assert len(widths) <= 4  # bounded look-ahead even for much larger requests
+        rows = [first, *packed]
+    finally:
+        handle.remove()
+
+    assert widths == [(8, 4), (8, 4), (8, 26), (8, 26), (8, 4), (8, 26), (1, 512)]
+    for ids, row in zip(windows, rows, strict=True):
+        (single,) = detector._window_probs([ids])
+        assert single.shape == row.shape
+        assert single.argmax(-1).tolist() == row.argmax(-1).tolist()
+        assert (single - row).abs().max().item() < 1e-5
+
+
+@pytest.mark.parametrize("full, tail", [(2, 510), (510, 2)])
+def test_packing_preserves_the_partial_final_batch(tiny_detector, full, tail):
+    shapes = []
+    handle = tiny_detector._model.register_forward_pre_hook(
+        lambda _module, _args, kw: shapes.append(tuple(kw["input_ids"].shape)), with_kwargs=True)
+    try:
+        # A long tail can inflate peak memory. A short one after eight long rows
+        # can needlessly acquire the width of a full-length row.
+        rows = list(tiny_detector._window_probs([[5] * full] * 8 + [[7] * tail]))
+    finally:
+        handle.remove()
+    assert [len(row) for row in rows] == [full] * 8 + [tail]
+    assert shapes == [(8, full + 2), (1, tail + 2)]
+
+
+def test_packed_detection_preserves_repeated_text_empty_rows_and_window_seams(tiny_detector):
+    texts = ["", TINY_TEXT, "да", TINY_TEXT * 36, "звонил", "да", "  ", TINY_TEXT * 39,
+             "да", "вчера", "клиент", "да", TINY_TEXT * 32, "завтра", TINY_TEXT, ""]
+    # The tiny model's random head never reaches 0.5. Compare its actual spans too.
+    packed = tiny_detector._fragments_many(texts)
+    for text, fragments in zip(texts, packed, strict=True):
+        (single,) = tiny_detector._fragments_many([text])
+        assert [(f.label, f.start, f.end) for f in fragments] == [(f.label, f.start, f.end) for f in single]
+        assert [f.score for f in fragments] == pytest.approx([f.score for f in single], abs=1e-5)
+    assert any(packed)
+
+
 def test_batched_windows_preserve_the_single_text_findings(tiny_detector):
     texts = [TINY_TEXT, "", TINY_TEXT * 35, TINY_TEXT[:25]]
     assert tiny_detector.detect_many(texts) == [tiny_detector.detect(text) for text in texts]
@@ -186,6 +236,19 @@ def test_seam_token_takes_the_later_window_once_strictly_farther_from_its_inner_
     (fragments,) = tiny_detector._fragments_many([text])
     assert [(f.label, f.start, f.end) for f in fragments] == [
         ("CITY", *chars(0, 445)), ("COUNTRY", *chars(446, 827)), ("DISTRICT", *chars(828, 999))]
+
+
+def test_later_packed_batch_failure_rejects_the_entire_result(tiny_detector):
+    def fail_long_rows(_module, _args, kw):
+        if kw["input_ids"].shape[1] > 3:
+            raise RuntimeError("later batch failed")
+
+    handle = tiny_detector._model.register_forward_pre_hook(fail_long_rows, with_kwargs=True)
+    try:
+        with pytest.raises(EncoderInferenceError, match="later batch failed"):
+            tiny_detector.detect_many([TINY_TEXT, "да"] * 8)
+    finally:
+        handle.remove()
 
 
 def test_forward_failure_raises_inference_error(tiny_checkpoint, monkeypatch):
