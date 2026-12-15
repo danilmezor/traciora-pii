@@ -1134,6 +1134,63 @@
       mask: [["Ия Сом", person_name]]
       only: [encoder]
 
+- id: trace-A33-bare-name-field-alone
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "a short full name only as a field of its own, with no sentence in the result that carries it: the name pass finds one word of it, so the other word was left in the clear"
+  holds: "A field that holds only a short full name, one word of which the pass finds, is one person token; a field of capitalised words in which the pass finds no name stays text"
+  inputs:
+    - id: "01"
+      form: json
+      payload: {"actor": "Ida Voss"}
+      mask: [["Ida Voss", person_name]]
+      only: [encoder]
+    - id: "02"
+      form: json
+      payload: {"actor": "Zoe Hale"}
+      mask: [["Zoe Hale", person_name]]
+      only: [encoder]
+    - id: "03"
+      form: json
+      payload: [{"sentence": "Ask Mia about the invoice"}, {"actor": "Mia Rook"}]
+      mask: [["Mia Rook", person_name]]
+      only: [encoder]
+    - id: "04"
+      form: json
+      payload: [{"sentence": "Ask Una about the invoice"}, {"actor": "Una Vale"}]
+      mask: [["Una Vale", person_name]]
+      limit: true
+      only: [encoder]
+    - id: "05"
+      form: json
+      payload: {"title": "Kiosk Training", "site": "Main Office", "card": "Gift Card"}
+      keep: ["Kiosk Training", "Main Office", "Gift Card"]
+      only: [encoder]
+
+- id: trace-A34-bare-name-field-alone-ru
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "the same shape in Russian, with a two-letter surname"
+  holds: "A field that holds only a short full Russian name, one word of which the pass finds, is one person token; a field of capitalised words in which the pass finds no name stays text"
+  inputs:
+    - id: "01"
+      form: json
+      payload: {"actor": "Ия Ро"}
+      mask: [["Ия Ро", person_name]]
+      only: [encoder]
+    - id: "02"
+      form: json
+      payload: [{"sentence": "Спасибо, Ия!"}, {"actor": "Ия Сом"}]
+      mask: [["Ия Сом", person_name]]
+      only: [encoder]
+    - id: "03"
+      form: json
+      payload: {"title": "Мойка Люкс", "site": "Главный Офис"}
+      keep: ["Мойка Люкс", "Главный Офис"]
+      only: [encoder]
+
 # ======================================================================
 # B. Text that is not personal data (must stay readable)
 # ======================================================================
