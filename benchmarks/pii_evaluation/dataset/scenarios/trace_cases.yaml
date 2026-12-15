@@ -1007,6 +1007,77 @@
       text: "| field | value |\n|---|---|\n| price | phone 9178900056 |"
       mask: [["9178900056", phone]]
 
+- id: trace-A29-first-name-token-beside-surname
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "a full name half masked in one structured result: its first name, found alone in an earlier field, was a stand-in token with a random id when the name pass read the surname, so the surname was found in some sessions and left in others"
+  holds: "A full name in a later field is one person token in every session when its first name was found alone in an earlier field of the same result"
+  inputs:
+    - id: "01"
+      form: json
+      payload: [{"sentence": "Martin called about the invoice"}, {"actor": "Martin Calder", "sentence": "Martin Calder accepted “Intake review”"}]
+      detect: ["Martin", "Martin Calder"]
+      mask: [["Martin Calder", person_name]]
+    - id: "02"
+      form: json
+      payload: [{"sentence": "Laura called about the invoice"}, {"actor": "Laura Stroud", "sentence": "Laura Stroud accepted “Intake review”"}]
+      detect: ["Laura", "Laura Stroud"]
+      mask: [["Laura Stroud", person_name]]
+    - id: "03"
+      form: json
+      payload: [{"sentence": "Simon called about the invoice"}, {"actor": "Simon Brandt", "sentence": "Simon Brandt declined “Monday stand-up”"}]
+      detect: ["Simon", "Simon Brandt"]
+      mask: [["Simon Brandt", person_name]]
+    - id: "04"
+      form: json
+      payload: [{"sentence": "Tobin is unsure about the call"}, {"actor": "Tobin Askew", "sentence": "Tobin Askew is unsure about “Supplier call”"}]
+      detect: ["Tobin", "Tobin Askew"]
+      mask: [["Tobin Askew", person_name]]
+    - id: "05"
+      form: json
+      payload: [{"sentence": "Helen called about the invoice"}, {"actor": "Helen Anne Marlow", "sentence": "Helen Anne Marlow accepted “Kiosk training”"}]
+      detect: ["Helen", "Helen Anne Marlow"]
+      mask: [["Helen Anne Marlow", person_name]]
+    - id: "06"
+      form: json
+      payload: [{"sentence": "Martin called about the invoice"}, {"note": "Martin will call back"}]
+      detect: ["Martin"]
+      mask: [["Martin", person_name]]
+
+- id: trace-A30-first-name-token-beside-surname-ru
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "the same shape in Russian: a first name found alone in an earlier field, then the full name with its surname and patronymic"
+  holds: "A full Russian name in a later field is one person token in every session when its first name was found alone in an earlier field of the same result"
+  inputs:
+    - id: "01"
+      form: json
+      payload: [{"sentence": "Ольга позвонила насчёт счёта"}, {"actor": "Ольга Ветрова", "sentence": "Ольга Ветрова приняла «Планёрку»"}]
+      detect: ["Ольга", "Ольга Ветрова"]
+      mask: [["Ольга Ветрова", person_name]]
+    - id: "02"
+      form: json
+      payload: [{"sentence": "Глеб позвонил насчёт счёта"}, {"actor": "Глеб Сомов", "sentence": "Глеб Сомов отклонил «Звонок поставщику»"}]
+      detect: ["Глеб", "Глеб Сомов"]
+      mask: [["Глеб Сомов", person_name]]
+    - id: "03"
+      form: json
+      payload: [{"sentence": "Ирина позвонила насчёт счёта"}, {"actor": "Ирина Павловна Ветрова", "sentence": "Ирина Павловна Ветрова приняла «Планёрку»"}]
+      detect: ["Ирина", "Ирина Павловна Ветрова"]
+      mask: [["Ирина Павловна Ветрова", person_name]]
+    - id: "04"
+      form: json
+      payload: [{"sentence": "Олег позвонил насчёт счёта"}, {"author": "Сомов Олег Игоревич", "sentence": "Сомов Олег Игоревич отклонил «Звонок поставщику»"}]
+      detect: ["Олег", "Сомов Олег Игоревич"]
+      mask: [["Сомов Олег Игоревич", person_name]]
+    - id: "05"
+      form: json
+      payload: [{"sentence": "Ольга позвонила насчёт счёта"}, {"note": "Ольга перезвонит завтра"}]
+      detect: ["Ольга"]
+      mask: [["Ольга", person_name]]
+
 # ======================================================================
 # B. Text that is not personal data (must stay readable)
 # ======================================================================
