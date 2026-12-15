@@ -561,8 +561,9 @@ class PIIVirtualizer:
         # turn the configured detector did not cover is never returned.
         if self._second_pass is None:
             return result, []
+        kept: list[tuple[int, int]] = []
         if provisional:
-            result = _put_provisional(result, provisional)
+            result, kept = _put_provisional(result, provisional)
         if predicted is not None and result in predicted:
             opf_findings = predicted[result]
         else:
@@ -570,7 +571,7 @@ class PIIVirtualizer:
                 opf_findings = self._second_pass.detect(result) or []
             if predicted is not None:
                 predicted[result] = opf_findings
-        return result, self._second_pass_spans(session_scope_key, result, exempt, opf_findings)
+        return result, self._second_pass_spans(session_scope_key, result, exempt, opf_findings, kept)
 
     def _expand_known_shorthand(self, scope: str, text: str) -> str:
         read_known = partial(self._vault.known_values, scope)
@@ -598,9 +599,10 @@ class PIIVirtualizer:
         return _merge_findings(sorted(pieces, key=lambda finding: (finding.start, finding.end)))
 
     def _second_pass_spans(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
-                           opf_findings: list) -> list:
-        """The second pass's findings as (start, end, placeholder, lemma) spans of *text*."""
-        if not opf_findings:
+                           opf_findings: list, kept: list[tuple[int, int]] = ()) -> list:
+        """The second pass's findings as (start, end, placeholder, lemma) spans of *text*, and
+        each name *kept* for the detector (see ``_put_provisional``) that no name found holds."""
+        if not opf_findings and not kept:
             return []
 
         # Pre-compute the set of existing ref-token spans in the text.
@@ -642,6 +644,11 @@ class PIIVirtualizer:
             if start < end:
                 # The detector's lemma describes its original span, never a clipped phone.
                 spans.append((start, end, finding.placeholder, finding.lemma if start == finding.start else None))
+        # A kept name the detector did not take into a longer one is a name of its own, as its
+        # stand-in token would have been.
+        names = [(start, end) for start, end, placeholder, _ in spans if placeholder == "[PERSON_NAME]"]
+        spans.extend((start, end, "[PERSON_NAME]", None) for start, end in kept
+                     if not any(left <= start and end <= right for left, right in names))
         return _merge_overlaps(spans)
 
     def _substitute(self, scope: str, text: str, spans: list, names: dict[str, str]) -> str:
@@ -1204,12 +1211,35 @@ def _glued(text: str, start: int, end: int) -> bool:
                     and (text[end + 1].isalnum() or text[end + 1] == "_")))
 
 
-def _put_provisional(text: str, provisional: dict[str, str]) -> str:
-    """Each name an earlier text held becomes its stand-in token, as a known value would."""
+def _put_provisional(text: str, provisional: dict[str, str]) -> tuple[str, list[tuple[int, int]]]:
+    """Each name an earlier text held becomes its stand-in token, as a known value would; and
+    where in the returned text each name left for the detector stands.
+
+    As in :meth:`_KnownValueMatcher.replace`, a one-word name next to a capitalised word stays
+    for the detector: it may begin a full name («Martin» in «Martin Calder»). Put in, the
+    stand-in's random id is what the detector reads beside the surname, and whether it finds
+    the surname then changes from one session to the next.
+    """
     pattern = "|".join(re.escape(raw) for raw in sorted(provisional, key=len, reverse=True))
+    parts: list[str] = []
+    kept: list[tuple[int, int]] = []
+    pos = size = 0
     # Uncached: re's module cache would keep the names after the session.
-    return _compile_uncached(f"{_KNOWN_LEFT}(?:{pattern}){_KNOWN_RIGHT}", 0).sub(
-        lambda m: provisional[m.group()], text)
+    for match in _compile_uncached(f"{_KNOWN_LEFT}(?:{pattern}){_KNOWN_RIGHT}", 0).finditer(text):
+        raw = match.group()
+        before = text[pos:match.start()]
+        parts.append(before)
+        size += len(before)
+        if len(_NAME_WORD_RE.findall(raw)) < 2 and (
+                _TITLE_WORD_AFTER.match(text, match.end()) or _TITLE_WORD_BEFORE.search(text, 0, match.start())):
+            kept.append((size, size + len(raw)))
+        else:
+            raw = provisional[raw]
+        parts.append(raw)
+        size += len(raw)
+        pos = match.end()
+    parts.append(text[pos:])
+    return "".join(parts), kept
 
 
 def _merge_overlaps(spans: list[tuple]) -> list[tuple]:
