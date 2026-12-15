@@ -32,9 +32,9 @@ def test_every_case_id_carries_its_list_letter_and_number():
     cases = load_trace_cases()
     assert all(re.match(r"^trace-[ABC]\d+[a-z]?-", c.id) for c in cases)
     numbers = {c.number for c in cases}
-    # A18 to A28 and B23 to B25: the review of the look-alike fix. A29 and A30: a first name's stand-in.
+    # A18 to A28 and B23 to B25: the review of the look-alike fix. A29 and A30: a first name's stand-in. A31 and A32: a bare name field.
     assert {"A1", "A2", "A3", "A4", "A5", "A6", "A7", "A14", "A15", "A16", "A17",
-            "A18", "A19", "A20", "A21", "A22", "A23", "A24", "A25", "A26", "A27", "A28", "A29", "A30",
+            "A18", "A19", "A20", "A21", "A22", "A23", "A24", "A25", "A26", "A27", "A28", "A29", "A30", "A31", "A32",
             "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B16", "B17", "B21", "B22", "B23", "B24", "B25",
             "B13", "B15", "C1", "C1b", "C2", "C3", "C4", "C4b", "C4c", "C5", "C6", "C6b", "C6c", "C10",
             "C10b", "C10c", "C10d", "C10e"} == numbers
