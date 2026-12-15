@@ -576,7 +576,28 @@ class PIIVirtualizer:
                 opf_findings = self._second_pass.detect(result) or []
             if predicted is not None:
                 predicted[result] = opf_findings
-        return result, self._second_pass_spans(session_scope_key, result, exempt, opf_findings, kept)
+        spans = self._second_pass_spans(session_scope_key, result, exempt, opf_findings, kept)
+        return result, self._read_name_field(result, exempt, spans)
+
+    def _read_name_field(self, text: str, exempt: re.Pattern | None, spans: list) -> list:
+        """*spans*, or one name over the whole of *text* when it is a field that holds only a short
+        name the pass found single words of and the pass reads it whole in a carrier sentence.
+
+        The encoder reads «Ida Voss accepted …» whole and finds only «Voss» in «Ida Voss» alone; it
+        reads a name more surely in a sentence than as a field of two short words. Only a field the
+        pass already found a name in is read again, so a field of capitalised words in which it
+        finds no name («Main Office») is never put to it as a name.
+        """
+        if (not spans or not _NAME_FIELD.fullmatch(text) or _exempt_spans(text, exempt)
+                or any(span[2] != "[PERSON_NAME]" or " " in text[span[0]:span[1]] for span in spans)):
+            return spans
+        before, after = _NAME_CARRIER["ru" if _CYRILLIC_RE.search(text) else "en"]
+        with time_detector(f"second_pass_{type(self._second_pass).__name__}"):
+            found = self._second_pass.detect(f"{before}{text}{after}") or []
+        start, end = len(before), len(before) + len(text)
+        if not any(f.placeholder == "[PERSON_NAME]" and f.start <= start and end <= f.end for f in found):
+            return spans
+        return [(0, len(text), "[PERSON_NAME]", None, tuple(part for span in spans for part in (span[:4], *span[4])))]
 
     def _expand_known_shorthand(self, scope: str, text: str) -> str:
         read_known = partial(self._vault.known_values, scope)
@@ -1214,6 +1235,14 @@ def _glued(text: str, start: int, end: int) -> bool:
     return bool((before and before in _GLUE and start > 1 and (text[start - 2].isalnum() or text[start - 2] == "_"))
                 or (after and after in _GLUE and end + 1 < len(text)
                     and (text[end + 1].isalnum() or text[end + 1] == "_")))
+
+
+# A field that holds only a short name: two to four capitalised words, plain spaces between.
+_NAME_FIELD_WORD = r"[A-ZА-ЯЁ][a-zа-яё]+(?:-[A-ZА-ЯЁ][a-zа-яё]+)?"
+_NAME_FIELD = re.compile(rf"{_NAME_FIELD_WORD}(?: {_NAME_FIELD_WORD}){{1,3}}")
+# The sentence such a field is read in again (see PIIVirtualizer._read_name_field): what it says
+# is that a name follows, in the field's script.
+_NAME_CARRIER = {"en": ("Name: ", "."), "ru": ("Имя: ", ".")}
 
 
 def _put_provisional(text: str, provisional: dict[str, str]) -> tuple[str, list[tuple[int, int]]]:

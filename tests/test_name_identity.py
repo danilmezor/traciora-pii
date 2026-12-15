@@ -486,6 +486,32 @@ def test_a_name_found_in_part_where_it_stands_alone_is_whole_when_another_field_
     assert pii.rehydrate_structured("s", out) == source
 
 
+@pytest.mark.parametrize("field, part, carrier, whole", [
+    ("Zoe Hale", ["Hale"], "Name: Zoe Hale.", True),
+    ("Ия Ро", ["Ия"], "Имя: Ия Ро.", True),
+    ("Zoe Hale", ["Hale"], "Name: Zoe Hale.", False),   # the carrier finds no more: as found
+])
+def test_a_field_of_a_short_name_found_in_part_is_read_again_in_a_sentence(vault, field, part, carrier, whole):
+    found = {field: part, carrier: [field] if whole else part}
+    detector = _Reading(per_text=found)
+    pii = PIIVirtualizer(vault, second_pass_detector=detector, excluded_categories=[])
+    out = pii.anonymize_structured("s", {"actor": field})
+    assert carrier in detector.read
+    if whole:
+        (token,) = _tokens(out["actor"])
+        assert out["actor"] == token
+    else:
+        assert out["actor"].count("_ref:") == 1 and field.split()[0] in out["actor"]
+    assert pii.rehydrate_structured("s", out) == {"actor": field}
+
+
+def test_a_field_of_capitalised_words_with_no_name_found_is_not_read_again(vault):
+    detector = _Reading(per_text={"Name: Main Office.": ["Main Office"]})
+    pii = PIIVirtualizer(vault, second_pass_detector=detector, excluded_categories=[])
+    assert pii.anonymize_structured("s", {"site": "Main Office"}) == {"site": "Main Office"}
+    assert detector.read == ["Main Office"]
+
+
 def test_limit_a_detected_genitive_that_reads_as_a_woman_splits_the_mans_dative_only(vault):
     # «Романа Волкова» marked by the detector cannot be told from a woman of that name,
     # so it is kept as one; his dative is also her accusative and gets a token of its own.
