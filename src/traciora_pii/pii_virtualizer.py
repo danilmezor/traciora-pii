@@ -497,6 +497,11 @@ class PIIVirtualizer:
             for start, end, placeholder, *_ in spans:
                 if placeholder == "[PERSON_NAME]" and result[start:end] not in provisional:
                     provisional[result[start:end]] = self._provisional_token(scope, texts, provisional)
+        # A full name one text holds whole is whole wherever the pass found only part of it.
+        full = {text[start:end] for text, spans in staged for start, end, placeholder, *_ in spans
+                if placeholder == "[PERSON_NAME]" and len(_NAME_WORD_RE.findall(text[start:end])) > 1}
+        if full:
+            staged = [(text, _whole_names(text, spans, full)) for text, spans in staged]
         # A name merged into a longer span still gets its own token (see _merge_overlaps).
         raws = [text[start:end] for text, spans in staged
                 for span in spans for start, end, placeholder, *_ in (span, *span[4])
@@ -561,8 +566,9 @@ class PIIVirtualizer:
         # turn the configured detector did not cover is never returned.
         if self._second_pass is None:
             return result, []
+        kept: list[tuple[int, int]] = []
         if provisional:
-            result = _put_provisional(result, provisional)
+            result, kept = _put_provisional(result, provisional)
         if predicted is not None and result in predicted:
             opf_findings = predicted[result]
         else:
@@ -570,7 +576,28 @@ class PIIVirtualizer:
                 opf_findings = self._second_pass.detect(result) or []
             if predicted is not None:
                 predicted[result] = opf_findings
-        return result, self._second_pass_spans(session_scope_key, result, exempt, opf_findings)
+        spans = self._second_pass_spans(session_scope_key, result, exempt, opf_findings, kept)
+        return result, self._read_name_field(result, exempt, spans)
+
+    def _read_name_field(self, text: str, exempt: re.Pattern | None, spans: list) -> list:
+        """*spans*, or one name over the whole of *text* when it is a field that holds only a short
+        name the pass found single words of and the pass reads it whole in a carrier sentence.
+
+        The encoder reads «Ida Voss accepted …» whole and finds only «Voss» in «Ida Voss» alone; it
+        reads a name more surely in a sentence than as a field of two short words. Only a field the
+        pass already found a name in is read again, so a field of capitalised words in which it
+        finds no name («Main Office») is never put to it as a name.
+        """
+        if (not spans or not _NAME_FIELD.fullmatch(text) or _exempt_spans(text, exempt)
+                or any(span[2] != "[PERSON_NAME]" or " " in text[span[0]:span[1]] for span in spans)):
+            return spans
+        before, after = _NAME_CARRIER["ru" if _CYRILLIC_RE.search(text) else "en"]
+        with time_detector(f"second_pass_{type(self._second_pass).__name__}"):
+            found = self._second_pass.detect(f"{before}{text}{after}") or []
+        start, end = len(before), len(before) + len(text)
+        if not any(f.placeholder == "[PERSON_NAME]" and f.start <= start and end <= f.end for f in found):
+            return spans
+        return [(0, len(text), "[PERSON_NAME]", None, tuple(part for span in spans for part in (span[:4], *span[4])))]
 
     def _expand_known_shorthand(self, scope: str, text: str) -> str:
         read_known = partial(self._vault.known_values, scope)
@@ -598,9 +625,10 @@ class PIIVirtualizer:
         return _merge_findings(sorted(pieces, key=lambda finding: (finding.start, finding.end)))
 
     def _second_pass_spans(self, session_scope_key: str, text: str, exempt: re.Pattern | None,
-                           opf_findings: list) -> list:
-        """The second pass's findings as (start, end, placeholder, lemma) spans of *text*."""
-        if not opf_findings:
+                           opf_findings: list, kept: list[tuple[int, int]] = ()) -> list:
+        """The second pass's findings as (start, end, placeholder, lemma) spans of *text*, and
+        each name *kept* for the detector (see ``_put_provisional``) that no name found holds."""
+        if not opf_findings and not kept:
             return []
 
         # Pre-compute the set of existing ref-token spans in the text.
@@ -642,6 +670,11 @@ class PIIVirtualizer:
             if start < end:
                 # The detector's lemma describes its original span, never a clipped phone.
                 spans.append((start, end, finding.placeholder, finding.lemma if start == finding.start else None))
+        # A kept name the detector did not take into a longer one is a name of its own, as its
+        # stand-in token would have been.
+        names = [(start, end) for start, end, placeholder, _ in spans if placeholder == "[PERSON_NAME]"]
+        spans.extend((start, end, "[PERSON_NAME]", None) for start, end in kept
+                     if not any(left <= start and end <= right for left, right in names))
         return _merge_overlaps(spans)
 
     def _substitute(self, scope: str, text: str, spans: list, names: dict[str, str]) -> str:
@@ -1204,12 +1237,66 @@ def _glued(text: str, start: int, end: int) -> bool:
                     and (text[end + 1].isalnum() or text[end + 1] == "_")))
 
 
-def _put_provisional(text: str, provisional: dict[str, str]) -> str:
-    """Each name an earlier text held becomes its stand-in token, as a known value would."""
+# A field that holds only a short name: two to four capitalised words, plain spaces between.
+_NAME_FIELD_WORD = r"[A-ZА-ЯЁ][a-zа-яё]+(?:-[A-ZА-ЯЁ][a-zа-яё]+)?"
+_NAME_FIELD = re.compile(rf"{_NAME_FIELD_WORD}(?: {_NAME_FIELD_WORD}){{1,3}}")
+# The sentence such a field is read in again (see PIIVirtualizer._read_name_field): what it says
+# is that a name follows, in the field's script.
+_NAME_CARRIER = {"en": ("Name: ", "."), "ru": ("Имя: ", ".")}
+
+
+def _put_provisional(text: str, provisional: dict[str, str]) -> tuple[str, list[tuple[int, int]]]:
+    """Each name an earlier text held becomes its stand-in token, as a known value would; and
+    where in the returned text each name left for the detector stands.
+
+    As in :meth:`_KnownValueMatcher.replace`, a one-word name next to a capitalised word stays
+    for the detector: it may begin a full name («Martin» in «Martin Calder»). Put in, the
+    stand-in's random id is what the detector reads beside the surname, and whether it finds
+    the surname then changes from one session to the next.
+    """
     pattern = "|".join(re.escape(raw) for raw in sorted(provisional, key=len, reverse=True))
+    parts: list[str] = []
+    kept: list[tuple[int, int]] = []
+    pos = size = 0
     # Uncached: re's module cache would keep the names after the session.
-    return _compile_uncached(f"{_KNOWN_LEFT}(?:{pattern}){_KNOWN_RIGHT}", 0).sub(
-        lambda m: provisional[m.group()], text)
+    for match in _compile_uncached(f"{_KNOWN_LEFT}(?:{pattern}){_KNOWN_RIGHT}", 0).finditer(text):
+        raw = match.group()
+        before = text[pos:match.start()]
+        parts.append(before)
+        size += len(before)
+        if len(_NAME_WORD_RE.findall(raw)) < 2 and (
+                _TITLE_WORD_AFTER.match(text, match.end()) or _TITLE_WORD_BEFORE.search(text, 0, match.start())):
+            kept.append((size, size + len(raw)))
+        else:
+            raw = provisional[raw]
+        parts.append(raw)
+        size += len(raw)
+        pos = match.end()
+    parts.append(text[pos:])
+    return "".join(parts), kept
+
+
+def _whole_names(text: str, spans: list[tuple], full: set[str]) -> list[tuple]:
+    """*spans* with each written-out *full* name that holds only parts of names found one span.
+
+    The pass can read a short name whole in a sentence and find one word of it, or none, where
+    the name stands alone («Ida Voss» as a field of its own). Where *text* holds a name another
+    text of the same result was found to hold whole, and the spans over it are names inside it,
+    they become one span of the full name, each kept as a part. A name the pass found nowhere in
+    *text* is left to the last known-value pass, which replaces it whole.
+    """
+    for name in sorted(full, key=len, reverse=True):
+        # Uncached: re's module cache would keep the names after the session.
+        for match in _compile_uncached(f"{_KNOWN_LEFT}{re.escape(name)}{_KNOWN_RIGHT}", 0).finditer(text):
+            start, end = match.span()
+            inside = [span for span in spans if span[0] < end and start < span[1]]
+            if (not inside or any(span[2] != "[PERSON_NAME]" or span[0] < start or end < span[1] for span in inside)
+                    or (len(inside) == 1 and inside[0][:2] == (start, end))):
+                continue
+            parts = tuple(part for span in inside for part in (span[:4], *span[4]))
+            spans = sorted([span for span in spans if span not in inside]
+                           + [(start, end, "[PERSON_NAME]", None, parts)], key=lambda span: (span[0], span[1]))
+    return spans
 
 
 def _merge_overlaps(spans: list[tuple]) -> list[tuple]:

@@ -1007,6 +1007,190 @@
       text: "| field | value |\n|---|---|\n| price | phone 9178900056 |"
       mask: [["9178900056", phone]]
 
+- id: trace-A29-first-name-token-beside-surname
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "a full name half masked in one structured result: its first name, found alone in an earlier field, was a stand-in token with a random id when the name pass read the surname, so the surname was found in some sessions and left in others"
+  holds: "A full name in a later field is one person token in every session when its first name was found alone in an earlier field of the same result"
+  inputs:
+    - id: "01"
+      form: json
+      payload: [{"sentence": "Martin called about the invoice"}, {"actor": "Martin Calder", "sentence": "Martin Calder accepted “Intake review”"}]
+      detect: ["Martin", "Martin Calder"]
+      mask: [["Martin Calder", person_name]]
+    - id: "02"
+      form: json
+      payload: [{"sentence": "Laura called about the invoice"}, {"actor": "Laura Stroud", "sentence": "Laura Stroud accepted “Intake review”"}]
+      detect: ["Laura", "Laura Stroud"]
+      mask: [["Laura Stroud", person_name]]
+    - id: "03"
+      form: json
+      payload: [{"sentence": "Simon called about the invoice"}, {"actor": "Simon Brandt", "sentence": "Simon Brandt declined “Monday stand-up”"}]
+      detect: ["Simon", "Simon Brandt"]
+      mask: [["Simon Brandt", person_name]]
+    - id: "04"
+      form: json
+      payload: [{"sentence": "Tobin is unsure about the call"}, {"actor": "Tobin Askew", "sentence": "Tobin Askew is unsure about “Supplier call”"}]
+      detect: ["Tobin", "Tobin Askew"]
+      mask: [["Tobin Askew", person_name]]
+    - id: "05"
+      form: json
+      payload: [{"sentence": "Helen called about the invoice"}, {"actor": "Helen Anne Marlow", "sentence": "Helen Anne Marlow accepted “Kiosk training”"}]
+      detect: ["Helen", "Helen Anne Marlow"]
+      mask: [["Helen Anne Marlow", person_name]]
+    - id: "06"
+      form: json
+      payload: [{"sentence": "Martin called about the invoice"}, {"note": "Martin will call back"}]
+      detect: ["Martin"]
+      mask: [["Martin", person_name]]
+
+- id: trace-A30-first-name-token-beside-surname-ru
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "the same shape in Russian: a first name found alone in an earlier field, then the full name with its surname and patronymic"
+  holds: "A full Russian name in a later field is one person token in every session when its first name was found alone in an earlier field of the same result"
+  inputs:
+    - id: "01"
+      form: json
+      payload: [{"sentence": "Ольга позвонила насчёт счёта"}, {"actor": "Ольга Ветрова", "sentence": "Ольга Ветрова приняла «Планёрку»"}]
+      detect: ["Ольга", "Ольга Ветрова"]
+      mask: [["Ольга Ветрова", person_name]]
+    - id: "02"
+      form: json
+      payload: [{"sentence": "Глеб позвонил насчёт счёта"}, {"actor": "Глеб Сомов", "sentence": "Глеб Сомов отклонил «Звонок поставщику»"}]
+      detect: ["Глеб", "Глеб Сомов"]
+      mask: [["Глеб Сомов", person_name]]
+    - id: "03"
+      form: json
+      payload: [{"sentence": "Ирина позвонила насчёт счёта"}, {"actor": "Ирина Павловна Ветрова", "sentence": "Ирина Павловна Ветрова приняла «Планёрку»"}]
+      detect: ["Ирина", "Ирина Павловна Ветрова"]
+      mask: [["Ирина Павловна Ветрова", person_name]]
+    - id: "04"
+      form: json
+      payload: [{"sentence": "Олег позвонил насчёт счёта"}, {"author": "Сомов Олег Игоревич", "sentence": "Сомов Олег Игоревич отклонил «Звонок поставщику»"}]
+      detect: ["Олег", "Сомов Олег Игоревич"]
+      mask: [["Сомов Олег Игоревич", person_name]]
+    - id: "05"
+      form: json
+      payload: [{"sentence": "Ольга позвонила насчёт счёта"}, {"note": "Ольга перезвонит завтра"}]
+      detect: ["Ольга"]
+      mask: [["Ольга", person_name]]
+
+- id: trace-A31-bare-name-field-beside-a-sentence
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "a short full name alone in one field and in a sentence in another field of the same result: the name pass reads the sentence's name whole and finds only one word, or none, in the bare field, so the bare field was left half masked"
+  holds: "A full name that a field of the result holds alone is one person token in that field whenever another field of the same result holds it whole"
+  inputs:
+    - id: "01"
+      form: json
+      payload: [{"sentence": "Ida accepted Intake review"}, {"actor": "Ida Voss", "sentence": "Ida Voss accepted “Intake review”"}]
+      mask: [["Ida Voss", person_name]]
+      only: [encoder]
+    - id: "02"
+      form: json
+      payload: [{"sentence": "Ask Mia about the invoice"}, {"actor": "Mia Rook", "sentence": "Mia Rook accepted “Intake review”"}]
+      mask: [["Mia Rook", person_name]]
+      only: [encoder]
+    - id: "03"
+      form: json
+      payload: [{"sentence": "Ask Una about the invoice"}, {"actor": "Una Vale", "sentence": "Una Vale declined “Monday stand-up”"}]
+      mask: [["Una Vale", person_name]]
+      only: [encoder]
+    - id: "04"
+      form: json
+      payload: [{"actor": "Zoe Hale", "sentence": "Zoe Hale accepted “Kiosk training”"}]
+      mask: [["Zoe Hale", person_name]]
+      only: [encoder]
+    - id: "05"
+      form: json
+      payload: [{"actor": "Kai Moss", "sentence": "Kai Moss accepted “Intake review”"}]
+      mask: [["Kai Moss", person_name]]
+      only: [encoder]
+
+- id: trace-A32-bare-name-field-beside-a-sentence-ru
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "the same shape in Russian, with a two-letter surname the name pass misses in the bare field"
+  holds: "A full Russian name that a field of the result holds alone is one person token in that field whenever another field of the same result holds it whole"
+  inputs:
+    - id: "01"
+      form: json
+      payload: [{"sentence": "Ия приняла приглашение"}, {"actor": "Ия Ро", "sentence": "Ия Ро приняла «Планёрку»"}]
+      mask: [["Ия Ро", person_name]]
+      only: [encoder]
+    - id: "02"
+      form: json
+      payload: [{"actor": "Ия Ро", "sentence": "Ия Ро приняла «Планёрку»"}]
+      mask: [["Ия Ро", person_name]]
+      only: [encoder]
+    - id: "03"
+      form: json
+      payload: [{"actor": "Ия Сом", "sentence": "Ия Сом приняла «Планёрку»"}]
+      mask: [["Ия Сом", person_name]]
+      only: [encoder]
+
+- id: trace-A33-bare-name-field-alone
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "a short full name only as a field of its own, with no sentence in the result that carries it: the name pass finds one word of it, so the other word was left in the clear"
+  holds: "A field that holds only a short full name, one word of which the pass finds, is one person token; a field of capitalised words in which the pass finds no name stays text"
+  inputs:
+    - id: "01"
+      form: json
+      payload: {"actor": "Ida Voss"}
+      mask: [["Ida Voss", person_name]]
+      only: [encoder]
+    - id: "02"
+      form: json
+      payload: {"actor": "Zoe Hale"}
+      mask: [["Zoe Hale", person_name]]
+      only: [encoder]
+    - id: "03"
+      form: json
+      payload: [{"sentence": "Ask Mia about the invoice"}, {"actor": "Mia Rook"}]
+      mask: [["Mia Rook", person_name]]
+      only: [encoder]
+    - id: "04"
+      form: json
+      payload: [{"sentence": "Ask Una about the invoice"}, {"actor": "Una Vale"}]
+      mask: [["Una Vale", person_name]]
+      limit: true
+      only: [encoder]
+    - id: "05"
+      form: json
+      payload: {"title": "Kiosk Training", "site": "Main Office", "card": "Gift Card"}
+      keep: ["Kiosk Training", "Main Office", "Gift Card"]
+      only: [encoder]
+
+- id: trace-A34-bare-name-field-alone-ru
+  section: A
+  bucket: recall
+  pass: name
+  re_enacts: "the same shape in Russian, with a two-letter surname"
+  holds: "A field that holds only a short full Russian name, one word of which the pass finds, is one person token; a field of capitalised words in which the pass finds no name stays text"
+  inputs:
+    - id: "01"
+      form: json
+      payload: {"actor": "Ия Ро"}
+      mask: [["Ия Ро", person_name]]
+      only: [encoder]
+    - id: "02"
+      form: json
+      payload: [{"sentence": "Спасибо, Ия!"}, {"actor": "Ия Сом"}]
+      mask: [["Ия Сом", person_name]]
+      only: [encoder]
+    - id: "03"
+      form: json
+      payload: {"title": "Мойка Люкс", "site": "Главный Офис"}
+      keep: ["Мойка Люкс", "Главный Офис"]
+      only: [encoder]
+
 # ======================================================================
 # B. Text that is not personal data (must stay readable)
 # ======================================================================

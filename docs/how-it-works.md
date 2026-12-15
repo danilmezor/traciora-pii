@@ -140,7 +140,18 @@ them for every `[PERSON_NAME]` finding, whatever detector found it.
   and their order changes nothing. Each field is still read in turn: a name
   found in an earlier field reaches a later field's detector as a stand-in
   token, so a detector that joins adjacent names reads what it read when each
-  field was decided before the next. A token holding no record is also left
+  field was decided before the next. A one-word name next to a capitalised
+  word stays text for the detector, as a known lone word does: «Martin» in
+  «Martin Calder» after «Martin» alone. The stand-in's id is random, and a
+  surname read beside it was found in some sessions and left in others. If
+  the detector takes the word into no name, it still gets the earlier field's
+  token. A full name one field holds whole is whole in every field of the
+  result: where the detector found only one word of it, or each word apart
+  («Ida Voss» as a field of its own), those spans become one. A field that
+  holds only two to four capitalised words, in which the detector found single
+  words of a name, is read once more inside a short sentence («Name: Ida
+  Voss.»); if the detector reads the whole field as one name there, it is one
+  token. A field in which it found no name is never read again. A token holding no record is also left
   alone when another token's record fits it. Records are decided before other
   forms.
 - **The token shows the record's form.** When a name typed in another case
