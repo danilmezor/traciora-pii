@@ -497,6 +497,11 @@ class PIIVirtualizer:
             for start, end, placeholder, *_ in spans:
                 if placeholder == "[PERSON_NAME]" and result[start:end] not in provisional:
                     provisional[result[start:end]] = self._provisional_token(scope, texts, provisional)
+        # A full name one text holds whole is whole wherever the pass found only part of it.
+        full = {text[start:end] for text, spans in staged for start, end, placeholder, *_ in spans
+                if placeholder == "[PERSON_NAME]" and len(_NAME_WORD_RE.findall(text[start:end])) > 1}
+        if full:
+            staged = [(text, _whole_names(text, spans, full)) for text, spans in staged]
         # A name merged into a longer span still gets its own token (see _merge_overlaps).
         raws = [text[start:end] for text, spans in staged
                 for span in spans for start, end, placeholder, *_ in (span, *span[4])
@@ -1240,6 +1245,29 @@ def _put_provisional(text: str, provisional: dict[str, str]) -> tuple[str, list[
         pos = match.end()
     parts.append(text[pos:])
     return "".join(parts), kept
+
+
+def _whole_names(text: str, spans: list[tuple], full: set[str]) -> list[tuple]:
+    """*spans* with each written-out *full* name that holds only parts of names found one span.
+
+    The pass can read a short name whole in a sentence and find one word of it, or none, where
+    the name stands alone («Ida Voss» as a field of its own). Where *text* holds a name another
+    text of the same result was found to hold whole, and the spans over it are names inside it,
+    they become one span of the full name, each kept as a part. A name the pass found nowhere in
+    *text* is left to the last known-value pass, which replaces it whole.
+    """
+    for name in sorted(full, key=len, reverse=True):
+        # Uncached: re's module cache would keep the names after the session.
+        for match in _compile_uncached(f"{_KNOWN_LEFT}{re.escape(name)}{_KNOWN_RIGHT}", 0).finditer(text):
+            start, end = match.span()
+            inside = [span for span in spans if span[0] < end and start < span[1]]
+            if (not inside or any(span[2] != "[PERSON_NAME]" or span[0] < start or end < span[1] for span in inside)
+                    or (len(inside) == 1 and inside[0][:2] == (start, end))):
+                continue
+            parts = tuple(part for span in inside for part in (span[:4], *span[4]))
+            spans = sorted([span for span in spans if span not in inside]
+                           + [(start, end, "[PERSON_NAME]", None, parts)], key=lambda span: (span[0], span[1]))
+    return spans
 
 
 def _merge_overlaps(spans: list[tuple]) -> list[tuple]:

@@ -145,7 +145,9 @@ them for every `[PERSON_NAME]` finding, whatever detector found it.
   «Martin Calder» after «Martin» alone. The stand-in's id is random, and a
   surname read beside it was found in some sessions and left in others. If
   the detector takes the word into no name, it still gets the earlier field's
-  token. A token holding no record is also left
+  token. A full name one field holds whole is whole in every field of the
+  result: where the detector found only one word of it, or each word apart
+  («Ida Voss» as a field of its own), those spans become one. A token holding no record is also left
   alone when another token's record fits it. Records are decided before other
   forms.
 - **The token shows the record's form.** When a name typed in another case

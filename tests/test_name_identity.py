@@ -474,6 +474,18 @@ def test_a_first_name_left_for_the_pass_and_not_taken_keeps_its_token(vault):
     assert pii.rehydrate_structured("s", out) == source
 
 
+@pytest.mark.parametrize("bare", [["Hale"], ["Zoe"], ["Zoe", "Hale"]])
+def test_a_name_found_in_part_where_it_stands_alone_is_whole_when_another_field_holds_it(vault, bare):
+    # The encoder reads «Zoe Hale accepted» whole and finds one word, or each word apart, in «Zoe Hale».
+    detector = _Reading(per_text={"Zoe Hale": bare, "Zoe Hale accepted": ["Zoe Hale"]})
+    pii = PIIVirtualizer(vault, second_pass_detector=detector, excluded_categories=[])
+    source = {"actor": "Zoe Hale", "sentence": "Zoe Hale accepted"}
+    out = pii.anonymize_structured("s", source)
+    (whole,) = _tokens(out["actor"])
+    assert out == {"actor": whole, "sentence": f"{whole} accepted"}
+    assert pii.rehydrate_structured("s", out) == source
+
+
 def test_limit_a_detected_genitive_that_reads_as_a_woman_splits_the_mans_dative_only(vault):
     # «Романа Волкова» marked by the detector cannot be told from a woman of that name,
     # so it is kept as one; his dative is also her accusative and gets a token of its own.
